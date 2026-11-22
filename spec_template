@@ -10,7 +10,7 @@ props:
     ensures:
         %BOOL-CONDITION
 
-Use four spaces per indentation level. A specification has one or more fields and operations.
+Use four spaces per indentation level. A specification has zero or more fields and one or more operations.
 Each operation takes zero or more typed arguments and has one return type.
 Use a Haskell type name or () for each declared type.
 
@@ -24,3 +24,9 @@ Each expression sees the state at that point. Use self.FIELD for object fields,
 the operation's argument names, literals, and show(expression). The names self
 and show are reserved for expressions. The supported operators are + - * /,
 == /= < <= > >=, and && ||. Use parentheses for grouping.
+
+Each object spec contributes a direct field to Gv, the global state. For
+example, bp.spec and obj0.spec contribute bp and obj0, respectively.
+The last action may be return OBJECT.OP(ARGUMENT, ...), such as return obj0.op0(0).
+The caller and callee use the same Gv. self refers to the current object in
+each operation. The caller checks its ensures after the call returns.

@@ -1,11 +1,17 @@
 .PHONY: all run clean
 
+SPECS := $(wildcard *.spec)
+OBJECT_MODULES := $(SPECS:.spec=.hs)
+
 all: build/hello
 
-obj0.hs: obj0.spec translate.py
+gv.hs: $(SPECS) translate.py Makefile
+	@python3 translate.py --global $(SPECS) $@
+
+%.hs: %.spec translate.py
 	@python3 translate.py $< $@
 
-build/hello: main.hs obj0.hs
+build/hello: main.hs gv.hs $(OBJECT_MODULES)
 	@mkdir -p build
 	@ghc --make -outputdir build -o $@ $^
 	@touch $@
