@@ -1,0 +1,12 @@
+props:
+    [%VAR: %TYPE]
+
+[
+%OP(%ARG):
+    requires:
+        [%BOOL-CONDITION]
+    actions:
+        [%LINE]
+    ensures:
+        [%BOOL-CONDITION]
+]
