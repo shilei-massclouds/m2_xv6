@@ -36,3 +36,6 @@ Each object spec contributes a direct field to Gv, the global state. For
 example, bp.spec and obj0.spec contribute bp and obj0, respectively.
 The caller and callee use the same Gv. self refers to the current object in
 each operation.
+
+Each operation prints OBJECT.OP entering .. before checking requires and
+OBJECT.OP exited! after completing its actions and passing ensures.

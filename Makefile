@@ -11,7 +11,7 @@ gv.hs: $(SPECS) translate.py Makefile
 %.hs: %.spec translate.py
 	@python3 translate.py $< $@
 
-build/hello: main.hs gv.hs $(OBJECT_MODULES)
+build/hello: main.hs gv.hs operation_hooks.hs $(OBJECT_MODULES)
 	@mkdir -p build
 	@ghc --make -outputdir build -o $@ $^
 	@touch $@

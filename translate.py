@@ -24,6 +24,7 @@ module $module ($module(..), $exports) where
 
 import Control.Monad.State.Strict ($state_imports)
 import Gv (Gv, $module(..))$qualified_imports
+import OperationHooks (withOperation)
 
 $operations
 """)
@@ -39,7 +40,7 @@ $global_record
 RECORD = Template("""data $name = $name$fields deriving (Show)""")
 
 OPERATION_CODE = Template("""$name :: $signature
-$binding = do
+$binding = withOperation "$label" $$ do
 $body""")
 
 GUARDED_CODE = Template('''${initial_state}    let $branches
@@ -166,6 +167,7 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
         "gets",
         "pure",
         "state",
+        "withOperation",
         "otherwise",
         "error",
     }
@@ -339,10 +341,11 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
             signature=" -> ".join(
                 [
                     *(type_reference(kind) for kind in operation.arguments.values()),
-                    f"State Gv {type_reference(operation.result)}",
+                    f"StateT Gv IO {type_reference(operation.result)}",
                 ]
             ),
             binding=" ".join([name, *arguments.values()]),
+            label=label,
             body=body,
         ),
     )
@@ -357,7 +360,7 @@ def module_name(source):
 def translate(source):
     module = module_name(source)
     fields, operations = parse_spec(source)
-    state_imports = {"State"}
+    state_imports = {"StateT"}
     qualified_imports = set()
     rendered = [
         render_operation(source, fields, operation, state_imports, qualified_imports)
