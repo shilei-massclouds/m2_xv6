@@ -6,7 +6,7 @@ props:
         %BOOL-CONDITION
     actions:
         self.%FIELD = %EXPRESSION
-        return %EXPRESSION
+        %RESULT-EXPRESSION
     ensures:
         %BOOL-CONDITION
 
@@ -19,7 +19,8 @@ Each condition section is a conjunction. An empty section is true.
 The first matching requires selects its branch. ensures checks the final state.
 An unmatched operation or a failed ensures raises an error.
 
-Each actions section has zero or more field assignments followed by one return.
+Each actions section has zero or more field assignments followed by one result
+expression. Use () as the final expression for an operation that returns ().
 Each expression sees the state at that point. Use self.FIELD for object fields,
 the operation's argument names, literals, and show(expression). The names self
 and show are reserved for expressions. The supported operators are + - * /,
@@ -27,6 +28,6 @@ and show are reserved for expressions. The supported operators are + - * /,
 
 Each object spec contributes a direct field to Gv, the global state. For
 example, bp.spec and obj0.spec contribute bp and obj0, respectively.
-The last action may be return OBJECT.OP(ARGUMENT, ...), such as return obj0.op0(0).
+The result expression may be OBJECT.OP(ARGUMENT, ...), such as obj0.op0(0).
 The caller and callee use the same Gv. self refers to the current object in
 each operation. The caller checks its ensures after the call returns.

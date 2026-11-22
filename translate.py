@@ -10,7 +10,6 @@ TYPE = r"(?:[A-Z][A-Za-z0-9_]*|\(\))"
 DECLARATION = re.compile(rf"({IDENTIFIER}):\s*({TYPE})")
 OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*({TYPE}):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
-RETURN = re.compile(r"return\s+(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
 QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|(,)")
@@ -225,10 +224,15 @@ def render_operation(source, fields, operation):
     callees = set()
     initial_object = "self" if fields else f"({object_field} gv)"
     for index, branch in enumerate(operation.branches):
-        if not branch.actions or not (
-            result := RETURN.fullmatch(branch.actions[-1].text)
-        ):
-            raise ValueError(f"{source}: {label} branch {index} must end with return")
+        if not branch.actions:
+            raise ValueError(
+                f"{source}: {label} branch {index} needs a result expression"
+            )
+        result_line = branch.actions[-1]
+        if ASSIGNMENT.fullmatch(result_line.text):
+            raise ValueError(
+                f"{source}:{result_line.number}: expected a result expression after field assignments"
+            )
         current_object = initial_object
         updates = []
         for step, line in enumerate(branch.actions[:-1], 1):
@@ -250,14 +254,13 @@ def render_operation(source, fields, operation):
         current_global = (
             f"gv {{{object_field} = {current_object}}}" if updates else "gv"
         )
-        return_line = branch.actions[-1]
-        call = OBJECT_CALL.fullmatch(result[1])
+        call = OBJECT_CALL.fullmatch(result_line.text)
         if call:
             target, method, parameters = call.groups()
             target_source = source.with_name(f"{target}.spec")
             if not target_source.is_file():
                 raise ValueError(
-                    f"{source}:{return_line.number}: unknown global object {target}"
+                    f"{source}:{result_line.number}: unknown global object {target}"
                 )
             target_module = module_name(target_source)
             callees.add(target_module)
@@ -267,7 +270,7 @@ def render_operation(source, fields, operation):
         else:
             final_state = current_global
             final_object = current_object
-            return_value = expression(return_line, result[1], current_object)
+            return_value = expression(result_line, result_line.text, current_object)
 
         body = RETURN_CODE.substitute(
             index=index,
@@ -287,7 +290,7 @@ def render_operation(source, fields, operation):
                 args.append(parameters[start:].strip())
                 if not all(args):
                     raise ValueError(
-                        f"{source}:{return_line.number}: empty object call argument"
+                        f"{source}:{result_line.number}: empty object call argument"
                     )
             callee = f"{target_module}.{target}_{method}"
             body = CALL_CODE.substitute(
@@ -295,7 +298,7 @@ def render_operation(source, fields, operation):
                     [
                         callee,
                         *(
-                            f"({expression(return_line, arg, current_object)})"
+                            f"({expression(result_line, arg, current_object)})"
                             for arg in args
                         ),
                     ]

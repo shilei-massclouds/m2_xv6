@@ -7,7 +7,7 @@ op0(arg: Int) -> String:
         arg == 0 && self.value == 0
     actions:
         self.value = self.value + 1
-        return self.name
+        self.name
     ensures:
         arg == 0 && self.value == 1
 
@@ -15,6 +15,6 @@ op0(arg: Int) -> String:
         arg == 0 && self.value > 0
     actions:
         self.value = self.value - 1
-        return show(arg)
+        show(arg)
     ensures:
         arg == 0
