@@ -15,13 +15,14 @@ bp_start :: () -> State Gv ()
 bp_start _ = do
     error "Reach end!"
 
-obj0_op :: () -> State Gv String
-obj0_op _ gv
-    | requires0 gv  = action0
-    | requires1 gv  = action1
-    | otherwise     = error "Bad conditions"
+obj0_op :: Int -> State Gv String
+obj0_op arg = state step
   where
-    requires0 = (value gv) == 0
-    action0 = ((name gv), gv {value = (value gv) + 1})
-    requires1 = (value gv) > 0
-    action1 = ((value gv), gv {value = (value gv) - 1})
+    step gv
+        | requires0 = (name gv, gv {value = currentValue + 1})
+        | requires1 = (show arg, gv {value = currentValue - 1})
+        | otherwise = error "Bad conditions"
+      where
+        currentValue = value gv
+        requires0 = arg == 0 && currentValue == 0
+        requires1 = arg == 0 && currentValue > 0
