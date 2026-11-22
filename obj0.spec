@@ -2,7 +2,7 @@ props:
     name: String
     value: Int
 
-op0(arg):
+op0(arg: Int) -> String:
     requires:
         arg == 0 && self.value == 0
     actions:
@@ -15,6 +15,6 @@ op0(arg):
         arg == 0 && self.value > 0
     actions:
         self.value = self.value - 1
-        return arg.toString()
+        return show(arg)
     ensures:
         arg == 0
