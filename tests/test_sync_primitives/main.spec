@@ -1,12 +1,36 @@
-import test0.spec
-import test1.spec
+import primitives.spec
 
-test0:
+local_irq_enable:
     contention_vector: zeroCV
-    entry: test0.start()
+    entry: primitives.local_irq_enable()
     expect_result: Ok
 
-test1:
+local_irq_contention:
     contention_vector: zeroCV
-    entry: test1.start()
-    expect_result: Err("test1.check: contention invariant violated, CV=(1,0,0,0)")
+    entry: primitives.local_irq_contention()
+    expect_result: Err("primitives.check_local_irq: contention invariant violated, CV=(1,0,0,0)")
+
+local_irq_disable:
+    contention_vector: zeroCV
+    entry: primitives.local_irq_disable()
+    expect_result: Ok
+
+preemption_enable:
+    contention_vector: zeroCV
+    entry: primitives.preemption_enable()
+    expect_result: Ok
+
+preemption_disable:
+    contention_vector: zeroCV
+    entry: primitives.preemption_disable()
+    expect_result: Ok
+
+local_multi_tasks_enable:
+    contention_vector: zeroCV
+    entry: primitives.local_multi_tasks_enable()
+    expect_result: Ok
+
+remote_cpus_enable:
+    contention_vector: zeroCV
+    entry: primitives.remote_cpus_enable()
+    expect_result: Ok
