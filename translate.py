@@ -1,6 +1,7 @@
 import argparse
 import re
 from dataclasses import dataclass
+from os.path import relpath
 from pathlib import Path
 from string import Template
 from textwrap import indent
@@ -8,6 +9,8 @@ from textwrap import indent
 IDENTIFIER = r"[a-z_][A-Za-z0-9_]*"
 TYPE = r"(?:[A-Z][A-Za-z0-9_]*|\(\))"
 DECLARATION = re.compile(rf"({IDENTIFIER}):\s*({TYPE})")
+FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*({TYPE})(?:\s*=\s*(.+))?")
+IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*({TYPE}):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
@@ -23,6 +26,7 @@ SYNC_PRIMITIVES = {
 }
 QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|(,)")
+VALUE_NAMES = {"show", "True", "False"}
 TOKEN = re.compile(
     QUOTED + rf"|self\.(?P<field>{IDENTIFIER})|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
@@ -47,6 +51,22 @@ import Runtime.Contention (ContentionVector)
 $objects
 
 $global_record
+
+initialGv :: ContentionVector -> Gv
+initialGv initialCV = Gv
+    { cv = initialCV
+$initial_objects
+    }
+""")
+
+MAIN_MODULE = Template("""-- Generated from $source
+import $module ($binding)
+${void_import}import Control.Monad.State.Strict (evalStateT)
+import Gv (initialGv)
+import Runtime.Contention ($contention_vector)
+
+main :: IO ()
+main = ${void_call}evalStateT $entry (initialGv $contention_vector)
 """)
 
 RECORD = Template("""data $name = $name$fields deriving (Show)""")
@@ -99,12 +119,99 @@ class Operation:
     branches: list[Branch]
 
 
-def parse_spec(source):
+@dataclass
+class Field:
+    type_name: str
+    default: str | None
+    number: int
+
+
+@dataclass
+class ObjectSpec:
+    source: Path
+    imports: dict[str, Path]
+    fields: dict[str, Field]
+    operations: dict[str, Operation]
+
+
+def module_name(source):
+    if not re.fullmatch(r"[a-z][A-Za-z0-9_]*", source.stem):
+        raise ValueError(f"{source}: expected a lowercase object name")
+    if source.stem in {
+        "cv",
+        "gv",
+        "main",
+        "initialGv",
+        "operation_hooks",
+        "operationHooks",
+    }:
+        raise ValueError(f"{source}: reserved object name {source.stem}")
+    return source.stem[0].upper() + source.stem[1:]
+
+
+def read_spec(source):
     lines = [
         Line(number, len(raw) - len(raw.lstrip(" ")), raw.strip())
         for number, raw in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
         if raw.strip()
     ]
+    imports = {}
+    for index, line in enumerate(lines):
+        if line.text.split()[0] != "import":
+            return imports, lines[index:]
+        declaration = IMPORT.fullmatch(line.text)
+        if line.indent or not declaration:
+            raise ValueError(
+                f"{source}:{line.number}: expected import path/to/object.spec"
+            )
+        target = (source.parent / declaration[1]).resolve()
+        if not target.is_file():
+            raise ValueError(f"{source}:{line.number}: missing import {declaration[1]}")
+        module_name(target)
+        if imports.setdefault(target.stem, target) != target:
+            raise ValueError(
+                f"{source}:{line.number}: conflicting imports named {target.stem}"
+            )
+    return imports, []
+
+
+def expression_tokens(source, number, value):
+    offset = 0
+    while offset < len(value):
+        token = TOKEN.match(value, offset)
+        if not token or value.startswith("--", offset):
+            raise ValueError(
+                f"{source}:{number}: unsupported expression near {value[offset:]!r}"
+            )
+        yield token
+        offset = token.end()
+
+
+def constant_expression(source, number, value):
+    for token in expression_tokens(source, number, value):
+        if token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
+            raise ValueError(
+                f"{source}:{number}: expected a constant expression, got {token[0]}"
+            )
+    return value
+
+
+def call_arguments(source, number, parameters):
+    args = []
+    if parameters.strip():
+        start = 0
+        for separator in ARGUMENT_SEPARATORS.finditer(parameters):
+            if separator[1]:
+                args.append(parameters[start : separator.start()].strip())
+                start = separator.end()
+        args.append(parameters[start:].strip())
+        if not all(args):
+            raise ValueError(f"{source}:{number}: empty object call argument")
+    return args
+
+
+def parse_spec(source):
+    imports, lines = read_spec(source)
     index = 0
 
     def take(indent, pattern, expected):
@@ -129,11 +236,15 @@ def parse_spec(source):
     take(0, re.compile("props:"), "props:")
     fields = {}
     while index < len(lines) and lines[index].indent == 4:
-        field, number = take(4, DECLARATION, "a field declaration (name: Type)")
-        name, type_name = field.groups()
+        field, number = take(
+            4, FIELD_DECLARATION, "a field declaration (name: Type = value)"
+        )
+        name, type_name, default = field.groups()
         if name in fields:
             raise ValueError(f"{source}:{number}: duplicate field {name}")
-        fields[name] = type_name
+        if default is not None:
+            constant_expression(source, number, default)
+        fields[name] = Field(type_name, default, number)
     operations = {}
     while index < len(lines):
         header, number = take(
@@ -170,10 +281,12 @@ def parse_spec(source):
         operations[name] = Operation(name, arguments, result, guards, branches)
     if not operations:
         raise ValueError(f"{source}: expected at least one operation")
-    return fields, operations.values()
+    return ObjectSpec(source, imports, fields, operations)
 
 
-def render_operation(source, fields, operation, state_imports, qualified_imports):
+def render_operation(spec, operation, state_imports, qualified_imports):
+    source = spec.source
+    fields = spec.fields
     object_name = source.stem
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
@@ -208,7 +321,7 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
 
     def type_reference(type_name):
         stem = type_name[0].lower() + type_name[1:]
-        if stem != source.stem and source.with_name(f"{stem}.spec").is_file():
+        if stem != source.stem and stem in spec.imports:
             qualified_imports.add("Gv")
             return f"Gv.{type_name}"
         return type_name
@@ -216,13 +329,7 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
     def expression(line, value, state):
         pieces = []
         reads_self = False
-        offset = 0
-        while offset < len(value):
-            token = TOKEN.match(value, offset)
-            if not token or value.startswith("--", offset):
-                raise ValueError(
-                    f"{source}:{line.number}: unsupported expression near {value[offset:]!r}"
-                )
+        for token in expression_tokens(source, line.number, value):
             text = token[0]
             field = token["field"]
             identifier = token["name"]
@@ -234,10 +341,9 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
                 text = f"(Gv.{source.stem}_{field} {state})"
             elif identifier in arguments:
                 text = arguments[identifier]
-            elif identifier and identifier not in {"show", "True", "False"}:
+            elif identifier and identifier not in VALUE_NAMES:
                 raise ValueError(f"{source}:{line.number}: unknown name {identifier}")
             pieces.append(text)
-            offset = token.end()
         return "".join(pieces), reads_self
 
     def conditions(lines, state):
@@ -282,25 +388,16 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
         call = OBJECT_CALL.fullmatch(line.text)
         if call:
             target, method, parameters = call.groups()
-            target_source = source.with_name(f"{target}.spec")
-            if not target_source.is_file():
+            target_source = (
+                source if target == source.stem else spec.imports.get(target)
+            )
+            if target_source is None:
                 raise ValueError(
-                    f"{source}:{line.number}: unknown global object {target}"
+                    f"{source}:{line.number}: object {target} needs a direct import"
                 )
             target_module = module_name(target_source)
             qualified_imports.add(target_module)
-            args = []
-            if parameters.strip():
-                start = 0
-                for separator in ARGUMENT_SEPARATORS.finditer(parameters):
-                    if separator[1]:
-                        args.append(parameters[start : separator.start()].strip())
-                        start = separator.end()
-                args.append(parameters[start:].strip())
-                if not all(args):
-                    raise ValueError(
-                        f"{source}:{line.number}: empty object call argument"
-                    )
+            args = call_arguments(source, line.number, parameters)
             rendered_args = [expression(line, arg, "self") for arg in args]
             invocation = " ".join(
                 [
@@ -393,26 +490,19 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
     )
 
 
-def module_name(source):
-    if not re.fullmatch(r"[a-z][A-Za-z0-9_]*", source.stem) or source.stem == "gv":
-        raise ValueError(f"{source}: expected a lowercase object name other than gv")
-    return source.stem[0].upper() + source.stem[1:]
-
-
-def translate(source):
-    module = module_name(source)
-    fields, operations = parse_spec(source)
+def translate(spec):
+    module = module_name(spec.source)
     state_imports = {"StateT"}
     qualified_imports = set()
     rendered = [
-        render_operation(source, fields, operation, state_imports, qualified_imports)
-        for operation in operations
+        render_operation(spec, operation, state_imports, qualified_imports)
+        for operation in spec.operations.values()
     ]
     return MODULE.substitute(
         pragma="{-# LANGUAGE MultiWayIf #-}\n\n"
         if any(guarded for _, guarded, _ in rendered)
         else "",
-        source=source.name,
+        source=spec.source.name,
         module=module,
         exports=", ".join(name for name, _, _ in rendered),
         state_imports=", ".join(sorted(state_imports)),
@@ -424,7 +514,74 @@ def translate(source):
     )
 
 
-def translate_global(sources):
+def load_objects(imports):
+    objects = {}
+    pending = list(imports.values())
+    while pending:
+        source = pending.pop()
+        existing = objects.get(source.stem)
+        if existing is not None:
+            if existing.source != source:
+                raise ValueError(
+                    f"conflicting object name {source.stem}: {existing.source} and {source}"
+                )
+            continue
+        spec = parse_spec(source)
+        objects[source.stem] = spec
+        pending.extend(spec.imports.values())
+    return dict(sorted(objects.items()))
+
+
+def translate_main(source, lines, imports, objects):
+    if len(lines) != 2 or any(line.indent for line in lines):
+        raise ValueError(
+            f"{source}: expected contention_vector and entry after imports"
+        )
+    cv, entry = lines
+    initializer = re.fullmatch(r"contention_vector:\s*(zeroCV)", cv.text)
+    if not initializer:
+        raise ValueError(f"{source}:{cv.number}: expected contention_vector: zeroCV")
+    call = re.fullmatch(rf"entry:\s*{OBJECT_CALL.pattern}", entry.text)
+    if not call:
+        raise ValueError(
+            f"{source}:{entry.number}: expected entry: object.operation(...)"
+        )
+    target, method, parameters = call.groups()
+    if target not in imports:
+        raise ValueError(
+            f"{source}:{entry.number}: entry object {target} needs a direct import"
+        )
+    spec = objects[target]
+    operation = spec.operations.get(method)
+    if operation is None:
+        raise ValueError(
+            f"{source}:{entry.number}: unknown entry operation {target}.{method}"
+        )
+    args = call_arguments(source, entry.number, parameters)
+    if len(args) != len(operation.arguments):
+        raise ValueError(
+            f"{source}:{entry.number}: {target}.{method} expects {len(operation.arguments)} arguments"
+        )
+    binding = f"{target}_{method}"
+    invocation = binding
+    if args:
+        values = " ".join(
+            f"({constant_expression(source, entry.number, arg)})" for arg in args
+        )
+        invocation = f"({binding} {values})"
+    returns_unit = operation.result == "()"
+    return MAIN_MODULE.substitute(
+        source=source.name,
+        module=module_name(spec.source),
+        binding=binding,
+        entry=invocation,
+        contention_vector=initializer[1],
+        void_import="" if returns_unit else "import Control.Monad (void)\n",
+        void_call="" if returns_unit else "void $ ",
+    )
+
+
+def translate_global(source, specs):
     def record(name, fields):
         declarations = "\n    , ".join(
             f"{field} :: {type_name}" for field, type_name in fields
@@ -435,22 +592,46 @@ def translate_global(sources):
 
     objects = []
     globals_fields = [("cv", "ContentionVector")]
-    for source in sources:
-        if source.stem == "cv":
-            raise ValueError(f"{source}: cv is the built-in contention vector field")
-        module = module_name(source)
-        fields, _ = parse_spec(source)
-        objects.append(
-            record(
-                module,
-                ((f"{source.stem}_{field}", kind) for field, kind in fields.items()),
-            )
-        )
-        globals_fields.append((source.stem, module))
+    initial_objects = []
+    object_types = {module_name(spec.source): name for name, spec in specs.items()}
+    for name, spec in specs.items():
+        module = module_name(spec.source)
+        fields = []
+        defaults = []
+        for field_name, field in spec.fields.items():
+            if field.default is None:
+                raise ValueError(
+                    f"{spec.source}:{field.number}: missing default for {field_name}"
+                )
+            target = object_types.get(field.type_name)
+            if target is not None and target != name and target not in spec.imports:
+                raise ValueError(
+                    f"{spec.source}:{field.number}: type {field.type_name} needs a direct import"
+                )
+            selector = f"{name}_{field_name}"
+            fields.append((selector, field.type_name))
+            defaults.append(f"{selector} = {field.default}")
+        objects.append(record(module, fields))
+        globals_fields.append((name, module))
+        initializer = module + (" {" + ", ".join(defaults) + "}" if defaults else "")
+        initial_objects.append(f"    , {name} = {initializer}")
     return GLOBAL_MODULE.substitute(
-        sources=", ".join(source.name for source in sources),
+        sources=", ".join(
+            relpath(spec.source, source.parent) for spec in specs.values()
+        ),
         objects="\n\n".join(objects),
         global_record=record("Gv", globals_fields),
+        initial_objects="\n".join(initial_objects),
+    )
+
+
+def make_dependencies(objects):
+    sources = " ".join(relpath(spec.source) for spec in objects.values())
+    modules = " ".join(f"{name}.hs" for name in objects)
+    # Empty rules let Make refresh the import list when a dependency is removed.
+    removed_sources = f"\n{sources}:\n" if sources else ""
+    return (
+        f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n{removed_sources}"
     )
 
 
@@ -458,18 +639,38 @@ def main():
     parser = argparse.ArgumentParser(
         description="Translate an object specification to Haskell."
     )
-    parser.add_argument("--global", action="store_true", dest="global_state")
-    parser.add_argument("sources", type=Path, nargs="+")
-    parser.add_argument("output", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--project", action="store_true", help="generate the project from main.spec"
+    )
+    mode.add_argument(
+        "--make-deps", action="store_true", help="list imported specifications for Make"
+    )
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
     args = parser.parse_args()
+    if args.project and args.output is not None:
+        parser.error("--project takes only the entry specification")
+    if not args.project and args.output is None:
+        parser.error("an output path is required")
     try:
-        if args.global_state:
-            code = translate_global(args.sources)
+        if args.project or args.make_deps:
+            source = args.source.resolve()
+            imports, lines = read_spec(source)
+            objects = load_objects(imports)
+            if args.make_deps:
+                args.output.write_text(make_dependencies(objects), encoding="utf-8")
+            else:
+                files = {
+                    "main.hs": translate_main(source, lines, imports, objects),
+                    "gv.hs": translate_global(source, objects),
+                    **{f"{name}.hs": translate(spec) for name, spec in objects.items()},
+                }
+                for name, code in files.items():
+                    source.with_name(name).write_text(code, encoding="utf-8")
         else:
-            if len(args.sources) != 1:
-                parser.error("expected one source unless --global is specified")
-            code = translate(args.sources[0])
-        args.output.write_text(code, encoding="utf-8")
+            code = translate(parse_spec(args.source))
+            args.output.write_text(code, encoding="utf-8")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

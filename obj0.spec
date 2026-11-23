@@ -1,3 +1,5 @@
+import obj2.spec
+
 props:
 
 op0(arg: Int) -> String:

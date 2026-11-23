@@ -1,3 +1,6 @@
+import obj0.spec
+import obj1.spec
+
 props:
 
 start() -> ():

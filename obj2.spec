@@ -1,6 +1,6 @@
 props:
-    name: String
-    value: Int
+    name: String = "initial"
+    value: Int = 0
 
 op0(arg: Int) -> String:
     requires:

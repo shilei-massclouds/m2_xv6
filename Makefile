@@ -1,15 +1,18 @@
 .PHONY: all run clean
+.DEFAULT_GOAL := all
 
-SPECS := $(wildcard *.spec)
-OBJECT_MODULES := $(SPECS:.spec=.hs)
+ifneq ($(MAKECMDGOALS),clean)
+include build/specs.mk
+endif
 
 all: build/hello
 
-gv.hs: $(SPECS) translate.py Makefile
-	@python3 translate.py --global $(SPECS) $@
+build/specs.mk: main.spec $(IMPORTED_SPECS) translate.py Makefile
+	@mkdir -p $(@D)
+	@python3 translate.py --make-deps $< $@
 
-%.hs: %.spec translate.py
-	@python3 translate.py $< $@
+main.hs gv.hs $(OBJECT_MODULES) &: build/specs.mk
+	@python3 translate.py --project main.spec
 
 build/hello: main.hs gv.hs operation_hooks.hs Runtime/Contention.hs Runtime/SyncPrimitives.hs $(OBJECT_MODULES)
 	@mkdir -p build

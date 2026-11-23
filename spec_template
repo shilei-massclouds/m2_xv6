@@ -1,5 +1,16 @@
+Entry specification (main.spec)
+
+import bp.spec
+
+contention_vector: zeroCV
+entry: bp.start()
+
+Object specification
+
+import %PATH/OBJECT.spec
+
 props:
-    %FIELD: %TYPE
+    %FIELD: %TYPE = %VALUE
 
 %OP(%ARG: %TYPE, ...) -> %TYPE:
     guards:
@@ -14,6 +25,14 @@ props:
 Use four spaces per indentation level. A specification has zero or more fields and one or more operations.
 Each operation takes zero or more typed arguments and has one return type.
 Use a Haskell type name or () for each declared type.
+Each object field needs a constant default for entry generation. For example,
+name: String = "initial" and value: Int = 0 initialize a string and an integer.
+
+Put imports before the rest of a specification. Resolve relative paths from
+the importing file. A cross-object call needs a direct import in its own file.
+The file stem supplies the object name, so import data/obj0.spec makes obj0
+available. main.spec must directly import the object named in entry.
+Arguments to the entry are constant expressions. Its result is discarded.
 
 Repeat the requires, actions, and ensures group for each branch, in priority order.
 Each condition section is a conjunction. An empty section is true.
@@ -34,8 +53,9 @@ Expressions can use self.FIELD, the operation's arguments, literals, and
 show(expression). The supported operators are + - * /,
 == /= < <= > >=, and && ||. Use parentheses for grouping.
 
-Each object spec contributes a direct field to Gv, the global state. For
-example, bp.spec and obj0.spec contribute bp and obj0, respectively.
+Each object reachable from main.spec through imports contributes one direct
+field to Gv, the global state. For example, bp.spec and obj0.spec contribute
+bp and obj0, respectively. initialGv uses the imported objects' field defaults.
 The caller and callee use the same Gv. self refers to the current object in
 each operation.
 
