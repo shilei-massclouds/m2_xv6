@@ -598,11 +598,13 @@ def translate_main(source, name, lines, imports, objects):
         )
         invocation = f"({binding} {values})"
     returns_unit = operation.result == "()"
-    expect_call = ""
+    result_imports = "runEntry"
+    run_entry = "runEntry"
     if expectation:
         expected = result_expectation(source, expectation[0])
         entry_name = haskell_string(f"{target}.{method}({parameters})")
-        expect_call = f"checkResult {entry_name} {expected} $ "
+        result_imports = "ExpectedResult(..), checkResult"
+        run_entry = f"checkResult {entry_name} {expected}"
     return load_template("main").substitute(
         source=source.name,
         module=module_name(spec.source),
@@ -611,10 +613,8 @@ def translate_main(source, name, lines, imports, objects):
         contention_vector=initializer[1],
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
-        expect_import="import Runtime.Result (ExpectedResult(..), checkResult)\n"
-        if expect_call
-        else "",
-        expect_call=expect_call,
+        result_imports=result_imports,
+        run_entry=run_entry,
     )
 
 

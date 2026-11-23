@@ -8,7 +8,7 @@ nested_spin_locks:
 spin_lock_wrong_target:
     contention_vector: zeroCV
     entry: spin_lock.start_wrong_target()
-    expect_result: Err("worker.check: contention invariant violated, CV=(0,0,0,0), target=\"worker\", remoteIrq (level=0, held=[Target \"spin_lock\"]), remoteTasks (level=0, held=[Target \"spin_lock\"])")
+    expect_result: Err("Contention invariant violated for worker.check:\n    violated domains: remoteIrq, remoteTasks\n    CV = (localIrq=0, localTasks=0, remoteIrq=0, remoteTasks=0)\n    required protection = Global or Target \"worker\"\n    remoteIrq   stack = [Target \"spin_lock\"]\n    remoteTasks stack = [Target \"spin_lock\"]")
 
 remote_enable_while_locked:
     contention_vector: zeroCV

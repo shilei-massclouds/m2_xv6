@@ -1,21 +1,19 @@
 module OperationHooks (withOperation) where
 
-import Control.Monad (unless)
+import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State.Strict (StateT, gets)
-import Data.List (intercalate)
 import Gv (Gv(cv))
-import Runtime.Contention (contentionViolations)
+import Runtime.Contention (contentionViolation)
 import Runtime.SyncPrimitives (Guard, acquire)
 
 enter :: String -> String -> [Guard] -> StateT Gv IO [StateT Gv IO ()]
 enter object name guards = do
     releases <- mapM acquire guards
     current <- gets cv
-    let violations = contentionViolations object current
-    unless (null violations) $
-        error (name ++ ": contention invariant violated, CV=" ++ show current
-            ++ ", target=" ++ show object ++ ", " ++ intercalate ", " violations)
+    case contentionViolation object name current of
+        Just violation -> liftIO (throwIO violation)
+        Nothing -> pure ()
     liftIO $ putStrLn (name ++ " entering .. CV=" ++ show current)
     pure releases
 

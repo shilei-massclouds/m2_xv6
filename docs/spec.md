@@ -17,9 +17,12 @@ and `make run` runs them in declaration order. Each entry starts with a fresh
 
 An entry block can end with `expect_result: Ok` or
 `expect_result: Err("message fragment")`. `Ok` expects normal completion.
-`Err` expects a Haskell `error` whose message contains the nonempty fragment.
+`Err` matches a nonempty fragment of a CV violation report or a Haskell `error`
+message. Use `\n` to match across report lines.
 A matching result is reported and exits with status 0. A mismatch prints the
 expected and actual results to standard error and exits with status 1.
+Without `expect_result`, a CV violation prints its report to standard error
+and exits with status 1.
 
 ## Object specification
 

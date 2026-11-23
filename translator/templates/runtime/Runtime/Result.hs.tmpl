@@ -1,21 +1,35 @@
-module Runtime.Result (ExpectedResult(..), checkResult) where
+module Runtime.Result (ExpectedResult(..), runEntry, checkResult) where
 
-import Control.Exception (ErrorCall(..), try)
+import Control.Exception (ErrorCall(..), catch, displayException)
 import Data.List (isInfixOf)
+import Runtime.Contention (ContentionViolation)
 import System.Exit (exitFailure)
-import System.IO (hPutStrLn, stderr)
+import System.IO (hFlush, hPutStrLn, stderr, stdout)
 
 data ExpectedResult = Ok | Err String
 
+catchContention :: IO a -> (String -> IO a) -> IO a
+catchContention action handleReport =
+    action `catch` \violation -> handleReport (displayException (violation :: ContentionViolation))
+
+runEntry :: IO () -> IO ()
+runEntry action = catchContention action $ \report -> do
+    hFlush stdout
+    hPutStrLn stderr ('\n' : report)
+    exitFailure
+
 checkResult :: String -> ExpectedResult -> IO () -> IO ()
 checkResult entry expected action = do
-    result <- try action
+    result <- catchContention
+        ((Right <$> action) `catch` \(ErrorCall message) -> pure (Left message))
+        (pure . Left)
     case (expected, result) of
         (Ok, Right ()) -> putStrLn (entry ++ ": completed successfully")
-        (Err fragment, Left (ErrorCall message))
+        (Err fragment, Left message)
             | fragment `isInfixOf` message ->
                 putStrLn (entry ++ ": received expected error: " ++ message)
         _ -> do
+            hFlush stdout
             hPutStrLn stderr (entry ++ ": expected " ++ describeExpected expected
                 ++ ", got " ++ describeActual result)
             exitFailure
@@ -23,4 +37,4 @@ checkResult entry expected action = do
     describeExpected Ok = "success"
     describeExpected (Err fragment) = "an error containing " ++ show fragment
     describeActual (Right ()) = "success"
-    describeActual (Left (ErrorCall message)) = "error: " ++ message
+    describeActual (Left message) = "error: " ++ message

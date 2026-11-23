@@ -1,13 +1,18 @@
 module Runtime.Contention
     ( ContentionVector(..)
+    , ContentionViolation
     , Protection(..)
     , zeroCV
     , cvLevels
     , protect
     , unprotect
     , expose
-    , contentionViolations
+    , contentionViolation
     ) where
+
+import Control.Exception (Exception(..))
+import Data.List (intercalate)
+import Text.Printf (printf)
 
 data Protection = Global | Target String deriving (Eq, Show)
 
@@ -25,6 +30,11 @@ data ContentionVector = ContentionVector
 
 instance Show ContentionVector where
     show = show . cvLevels
+
+newtype ContentionViolation = ContentionViolation String deriving (Show)
+
+instance Exception ContentionViolation where
+    displayException (ContentionViolation report) = report
 
 cvLevels :: ContentionVector -> (Int, Int, Int, Int)
 cvLevels cv =
@@ -55,12 +65,10 @@ expose (ContentionDomain count (Global : rest)) = ContentionDomain (count + 1) r
 expose (ContentionDomain _ (Target target : _)) =
     error ("cannot enable competitors under protection for " ++ show target)
 
-contentionViolations :: String -> ContentionVector -> [String]
-contentionViolations object cv =
-    [ name ++ " (level=" ++ show (level domain) ++ ", held=" ++ show (protections domain) ++ ")"
-    | (name, domain) <- domains
-    , level domain > 0 || not (any covers (protections domain))
-    ]
+contentionViolation :: String -> String -> ContentionVector -> Maybe ContentionViolation
+contentionViolation object operation cv
+    | null violations = Nothing
+    | otherwise = Just (ContentionViolation report)
   where
     domains =
         [ ("localIrq", localIrq cv)
@@ -68,5 +76,21 @@ contentionViolations object cv =
         , ("remoteIrq", remoteIrq cv)
         , ("remoteTasks", remoteTasks cv)
         ]
+    violations =
+        [ (name, domain)
+        | (name, domain) <- domains
+        , level domain > 0 || not (any covers (protections domain))
+        ]
     covers Global = True
     covers (Target target) = target == object
+
+    report = intercalate "\n" $
+        [ "Contention invariant violated for " ++ operation ++ ":"
+        , "    violated domains: " ++ intercalate ", " (map fst violations)
+        , "    CV = (" ++ intercalate ", " cvValues ++ ")"
+        , "    required protection = Global or " ++ show (Target object)
+        ] ++
+        [ printf "    %-11s stack = %s" name (show (protections domain))
+        | (name, domain) <- violations
+        ]
+    cvValues = [name ++ "=" ++ show (level domain) | (name, domain) <- domains]

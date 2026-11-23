@@ -8,7 +8,7 @@ local_irq_enable:
 local_irq_contention:
     contention_vector: zeroCV
     entry: primitives.local_irq_contention()
-    expect_result: Err("primitives.check_local_irq: contention invariant violated, CV=(1,0,0,0)")
+    expect_result: Err("Contention invariant violated for primitives.check_local_irq:\n    violated domains: localIrq\n    CV = (localIrq=1, localTasks=0, remoteIrq=0, remoteTasks=0)")
 
 local_irq_disable:
     contention_vector: zeroCV
