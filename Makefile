@@ -1,4 +1,4 @@
-.PHONY: all run test clean
+.PHONY: all run test test-suite clean
 .DEFAULT_GOAL := all
 
 ENTRY_SPEC ?= main.spec
@@ -43,6 +43,19 @@ endif
 run: all
 	@set -e; for program in $(PROGRAM_BINARIES); do "$$program"; done
 
+test-suite: all
+	@for program in $(PROGRAM_BINARIES); do \
+	    test_name=$${program##*/}; \
+	    printf '\n[ RUN  ] %s\n' "$$test_name"; \
+	    if "$$program"; then \
+	        printf '[ PASS ] %s\n' "$$test_name"; \
+	    else \
+	        status=$$?; \
+	        printf '[ FAIL ] %s\n' "$$test_name" >&2; \
+	        exit "$$status"; \
+	    fi; \
+	done
+
 test:
 	@set -e; \
 	for entry in tests/*/main.spec; do \
@@ -50,9 +63,10 @@ test:
 	        printf '%s\n' 'No test entry specifications found' >&2; \
 	        exit 1; \
 	    fi; \
-	    printf 'Running %s\n' "$$entry"; \
-	    $(MAKE) --no-print-directory ENTRY_SPEC="$$entry" BUILD_DIR="$(BUILD_DIR)/$${entry%/main.spec}" run; \
-	done
+	    printf '\nRunning %s\n' "$$entry"; \
+	    $(MAKE) --no-print-directory ENTRY_SPEC="$$entry" BUILD_DIR="$(BUILD_DIR)/$${entry%/main.spec}" test-suite; \
+	done; \
+	printf '\nAll tests passed!\n'
 
 clean:
 	@rm -rf build
