@@ -1,0 +1,8 @@
+${pragma}-- Generated from $source
+module $module ($module(..), $exports) where
+
+import Control.Monad.State.Strict ($state_imports)
+import Gv (Gv, $module(..))$qualified_imports
+import OperationHooks (withOperation)
+
+$operations

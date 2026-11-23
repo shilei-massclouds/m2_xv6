@@ -1,0 +1,14 @@
+-- Generated from $sources
+module Gv where
+
+import Runtime.Contention (ContentionVector)
+
+$objects
+
+$global_record
+
+initialGv :: ContentionVector -> Gv
+initialGv initialCV = Gv
+    { cv = initialCV
+$initial_objects
+    }

@@ -1,0 +1,8 @@
+-- Generated from $source
+import $module ($binding)
+${void_import}import Control.Monad.State.Strict (evalStateT)
+import Gv (initialGv)
+import Runtime.Contention ($contention_vector)
+
+main :: IO ()
+main = ${void_call}evalStateT $entry (initialGv $contention_vector)

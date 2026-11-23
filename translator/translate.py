@@ -1,6 +1,7 @@
 import argparse
 import re
 from dataclasses import dataclass
+from functools import cache
 from os.path import relpath
 from pathlib import Path
 from string import Template
@@ -33,67 +34,13 @@ TOKEN = re.compile(
     r"|==|/=|<=|>=|&&|\|\||[-+*/<>()]|\s+"
 )
 
-MODULE = Template("""${pragma}-- Generated from $source
-module $module ($module(..), $exports) where
+TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
 
-import Control.Monad.State.Strict ($state_imports)
-import Gv (Gv, $module(..))$qualified_imports
-import OperationHooks (withOperation)
 
-$operations
-""")
-
-GLOBAL_MODULE = Template("""-- Generated from $sources
-module Gv where
-
-import Runtime.Contention (ContentionVector)
-
-$objects
-
-$global_record
-
-initialGv :: ContentionVector -> Gv
-initialGv initialCV = Gv
-    { cv = initialCV
-$initial_objects
-    }
-""")
-
-MAIN_MODULE = Template("""-- Generated from $source
-import $module ($binding)
-${void_import}import Control.Monad.State.Strict (evalStateT)
-import Gv (initialGv)
-import Runtime.Contention ($contention_vector)
-
-main :: IO ()
-main = ${void_call}evalStateT $entry (initialGv $contention_vector)
-""")
-
-RECORD = Template("""data $name = $name$fields deriving (Show)""")
-
-OPERATION_CODE = Template("""$name :: $signature
-$binding = withOperation "$object_name" "$operation_name" [$guards] $$ do
-$body""")
-
-GUARDED_CODE = Template('''${initial_state}    let $branches
-    if
-$dispatch
-        | otherwise -> error "$label: no matching requires"''')
-
-BRANCH_CODE = Template("""requires$index = $requires
-${ensures_definition}        action$index = do
-$body""")
-
-ENSURES_CODE = Template('''if $condition
-    then pure result
-    else error "$label: branch $index ensures failed"''')
-
-ASSIGNMENT_CODE = Template(r"""state $$ \gv ->
-    let self = $object_field gv
-        updated = $expression
-    in (updated, gv {$object_field = self {$field = updated}})""")
-
-DISPATCH = Template("        | requires$index -> action$index")
+@cache
+def load_template(name, *, fragment=False):
+    source = (TEMPLATE_DIR / f"{name}.hs.tmpl").read_text(encoding="utf-8")
+    return Template(source.removesuffix("\n") if fragment else source)
 
 
 @dataclass
@@ -364,7 +311,7 @@ def render_operation(spec, operation, state_imports, qualified_imports):
             rendered, _ = expression(line, value, "self")
             state_imports.add("state")
             qualified_imports.add("Gv")
-            return ASSIGNMENT_CODE.substitute(
+            return load_template("assignment", fragment=True).substitute(
                 object_field=object_field,
                 field=f"Gv.{source.stem}_{field}",
                 expression=rendered,
@@ -436,7 +383,7 @@ def render_operation(spec, operation, state_imports, qualified_imports):
                 state_imports.add("gets")
                 actions.append(f"final <- gets {object_field}")
             actions.append(
-                ENSURES_CODE.substitute(
+                load_template("ensures", fragment=True).substitute(
                     index=index, condition=condition + argument, label=label
                 )
             )
@@ -449,7 +396,7 @@ def render_operation(spec, operation, state_imports, qualified_imports):
         requires, reads_self = conditions(branch.requires, "self")
         reads_initial_state |= reads_self
         branches.append(
-            BRANCH_CODE.substitute(
+            load_template("branch", fragment=True).substitute(
                 index=index,
                 requires=requires,
                 ensures_definition=ensures_definition,
@@ -461,11 +408,12 @@ def render_operation(spec, operation, state_imports, qualified_imports):
         if reads_initial_state:
             state_imports.add("gets")
             initial_state = f"    self <- gets {object_field}\n"
-        body = GUARDED_CODE.substitute(
+        body = load_template("branch-selection", fragment=True).substitute(
             initial_state=initial_state,
             branches="\n\n        ".join(branches),
             dispatch="\n".join(
-                DISPATCH.substitute(index=index) for index in range(len(branches))
+                load_template("dispatch", fragment=True).substitute(index=index)
+                for index in range(len(branches))
             ),
             label=label,
         )
@@ -473,7 +421,7 @@ def render_operation(spec, operation, state_imports, qualified_imports):
     return (
         name,
         not direct,
-        OPERATION_CODE.substitute(
+        load_template("operation", fragment=True).substitute(
             name=name,
             signature=" -> ".join(
                 [
@@ -498,7 +446,7 @@ def translate(spec):
         render_operation(spec, operation, state_imports, qualified_imports)
         for operation in spec.operations.values()
     ]
-    return MODULE.substitute(
+    return load_template("object").substitute(
         pragma="{-# LANGUAGE MultiWayIf #-}\n\n"
         if any(guarded for _, guarded, _ in rendered)
         else "",
@@ -570,7 +518,7 @@ def translate_main(source, lines, imports, objects):
         )
         invocation = f"({binding} {values})"
     returns_unit = operation.result == "()"
-    return MAIN_MODULE.substitute(
+    return load_template("main").substitute(
         source=source.name,
         module=module_name(spec.source),
         binding=binding,
@@ -586,7 +534,7 @@ def translate_global(source, specs):
         declarations = "\n    , ".join(
             f"{field} :: {type_name}" for field, type_name in fields
         )
-        return RECORD.substitute(
+        return load_template("record", fragment=True).substitute(
             name=name, fields=f"\n    {{ {declarations}\n    }}" if declarations else ""
         )
 
@@ -615,7 +563,7 @@ def translate_global(source, specs):
         globals_fields.append((name, module))
         initializer = module + (" {" + ", ".join(defaults) + "}" if defaults else "")
         initial_objects.append(f"    , {name} = {initializer}")
-    return GLOBAL_MODULE.substitute(
+    return load_template("gv").substitute(
         sources=", ".join(
             relpath(spec.source, source.parent) for spec in specs.values()
         ),
