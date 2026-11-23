@@ -1,6 +1,8 @@
 -- Generated from bp.spec, obj0.spec
 module Gv where
 
+import Runtime.Contention (ContentionVector)
+
 data Bp = Bp deriving (Show)
 
 data Obj0 = Obj0
@@ -9,6 +11,7 @@ data Obj0 = Obj0
     } deriving (Show)
 
 data Gv = Gv
-    { bp :: Bp
+    { cv :: ContentionVector
+    , bp :: Bp
     , obj0 :: Obj0
     } deriving (Show)

@@ -6,10 +6,11 @@ module Obj0 (Obj0(..), obj0_op0) where
 import Control.Monad.State.Strict (StateT, gets, state)
 import Gv (Gv, Obj0(..))
 import qualified Gv
+import qualified Runtime.SyncPrimitives
 import OperationHooks (withOperation)
 
 obj0_op0 :: Int -> StateT Gv IO String
-obj0_op0 arg = withOperation "obj0.op0" $ do
+obj0_op0 arg = withOperation "obj0.op0" [Runtime.SyncPrimitives.guardSpinLock] $ do
     self <- gets Gv.obj0
     let requires0 = arg == 0 && (Gv.obj0_value self) == 0
         ensures0 final = arg == 0 && (Gv.obj0_value final) == 1

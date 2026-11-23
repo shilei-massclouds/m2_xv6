@@ -11,6 +11,16 @@ DECLARATION = re.compile(rf"({IDENTIFIER}):\s*({TYPE})")
 OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*({TYPE}):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
+SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
+SPIN_LOCK_GUARD = re.compile(r"GuardSpinLock\(\s*self\s*\)")
+SYNC_PRIMITIVES = {
+    "LocalIrq.enable": "localIrqEnable",
+    "LocalIrq.disable": "localIrqDisable",
+    "Preemption.enable": "preemptionEnable",
+    "Preemption.disable": "preemptionDisable",
+    "LocalMultiTasks.enable": "localMultiTasksEnable",
+    "RemoteCpus.enable": "remoteCpusEnable",
+}
 QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|(,)")
 TOKEN = re.compile(
@@ -32,6 +42,8 @@ $operations
 GLOBAL_MODULE = Template("""-- Generated from $sources
 module Gv where
 
+import Runtime.Contention (ContentionVector)
+
 $objects
 
 $global_record
@@ -40,7 +52,7 @@ $global_record
 RECORD = Template("""data $name = $name$fields deriving (Show)""")
 
 OPERATION_CODE = Template("""$name :: $signature
-$binding = withOperation "$label" $$ do
+$binding = withOperation "$label" [$guards] $$ do
 $body""")
 
 GUARDED_CODE = Template('''${initial_state}    let $branches
@@ -83,6 +95,7 @@ class Operation:
     name: str
     arguments: dict[str, str]
     result: str
+    guards: list[Line]
     branches: list[Branch]
 
 
@@ -143,6 +156,10 @@ def parse_spec(source):
                 )
             arguments[argument] = type_name
 
+        guards = []
+        if index < len(lines) and lines[index].text == "guards:":
+            guards = section("guards:")
+
         branches = [
             Branch(section("requires:"), section("actions:"), section("ensures:"))
         ]
@@ -150,7 +167,7 @@ def parse_spec(source):
             branches.append(
                 Branch(section("requires:"), section("actions:"), section("ensures:"))
             )
-        operations[name] = Operation(name, arguments, result, branches)
+        operations[name] = Operation(name, arguments, result, guards, branches)
     if not operations:
         raise ValueError(f"{source}: expected at least one operation")
     return fields, operations.values()
@@ -159,6 +176,13 @@ def parse_spec(source):
 def render_operation(source, fields, operation, state_imports, qualified_imports):
     label = f"{source.stem}.{operation.name}"
     name = f"{source.stem}_{operation.name}"
+    guards = []
+    for line in operation.guards:
+        if not SPIN_LOCK_GUARD.fullmatch(line.text):
+            raise ValueError(f"{source}:{line.number}: expected GuardSpinLock(self)")
+        qualified_imports.add("Runtime.SyncPrimitives")
+        guards.append("Runtime.SyncPrimitives.guardSpinLock")
+
     local_names = {
         "gv",
         "final",
@@ -238,6 +262,21 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
                 field=f"Gv.{source.stem}_{field}",
                 expression=rendered,
             )
+
+        sync_call = SYNC_CALL.fullmatch(line.text)
+        if sync_call:
+            primitive, method, parameters = sync_call.groups()
+            sync_name = f"{primitive}.{method}"
+            if sync_name not in SYNC_PRIMITIVES:
+                raise ValueError(
+                    f"{source}:{line.number}: unknown sync primitive {sync_name}"
+                )
+            if parameters.strip():
+                raise ValueError(
+                    f"{source}:{line.number}: {sync_name} takes no arguments"
+                )
+            qualified_imports.add("Runtime.SyncPrimitives")
+            return f"Runtime.SyncPrimitives.{SYNC_PRIMITIVES[sync_name]}"
 
         call = OBJECT_CALL.fullmatch(line.text)
         if call:
@@ -346,6 +385,7 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
             ),
             binding=" ".join([name, *arguments.values()]),
             label=label,
+            guards=", ".join(guards),
             body=body,
         ),
     )
@@ -392,8 +432,10 @@ def translate_global(sources):
         )
 
     objects = []
-    globals_fields = []
+    globals_fields = [("cv", "ContentionVector")]
     for source in sources:
+        if source.stem == "cv":
+            raise ValueError(f"{source}: cv is the built-in contention vector field")
         module = module_name(source)
         fields, _ = parse_spec(source)
         objects.append(

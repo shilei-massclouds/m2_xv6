@@ -2,6 +2,8 @@ props:
     %FIELD: %TYPE
 
 %OP(%ARG: %TYPE, ...) -> %TYPE:
+    guards:
+        GuardSpinLock(self)
     requires:
         %BOOL-CONDITION
     actions:
@@ -19,10 +21,10 @@ The first matching requires selects its branch. ensures checks the final state.
 An unmatched operation or a failed ensures raises an error.
 
 An actions section has one or more lines. Each line is a field assignment,
-an object operation call, or a value expression. Lines run in order and each
-passes its updated Gv to the next. The last line supplies the operation's
-result. Earlier results are discarded. The ensures checks run after the last
-action, using the final state.
+an object operation call, a sync primitive call, or a value expression. Lines
+run in order and each passes its updated Gv to the next. The last line supplies
+the operation's result. Earlier results are discarded. The ensures checks run
+after the last action, using the final state.
 
 An assignment self.FIELD = EXPRESSION yields the new field value. A call
 OBJECT.OP(ARGUMENT, ...) yields the callee's result, for example obj0.op0(0).
@@ -37,5 +39,15 @@ example, bp.spec and obj0.spec contribute bp and obj0, respectively.
 The caller and callee use the same Gv. self refers to the current object in
 each operation.
 
-Each operation prints OBJECT.OP entering .. before checking requires and
-OBJECT.OP exited! after completing its actions and passing ensures.
+Gv.cv starts as (0,0,0,0) in local IRQ, local tasks,
+remote IRQ, and remote tasks order. Actions may call LocalIrq.enable(),
+LocalIrq.disable(), Preemption.enable(), Preemption.disable(),
+LocalMultiTasks.enable(), and RemoteCpus.enable() to update this vector. Each
+of these calls yields ().
+
+An optional guards section applies to the whole operation. On entry, the
+operation acquires its guards in declaration order and checks that each CV
+component is at most zero. A failed check aborts execution. A successful check
+prints OBJECT.OP entering .. and the current CV, then proceeds to requires.
+After the actions and ensures succeed, the operation releases the guards in
+reverse order and prints OBJECT.OP exited!.
