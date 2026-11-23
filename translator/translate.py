@@ -595,10 +595,13 @@ def main():
         "--make-deps", action="store_true", help="list imported specifications for Make"
     )
     parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument(
+        "output",
+        type=Path,
+        nargs="?",
+        help="output file, or output directory in project mode (default: build/main beside the entry spec)",
+    )
     args = parser.parse_args()
-    if args.project and args.output is not None:
-        parser.error("--project takes only the entry specification")
     if not args.project and args.output is None:
         parser.error("an output path is required")
     try:
@@ -614,8 +617,10 @@ def main():
                     "gv.hs": translate_global(source, objects),
                     **{f"{name}.hs": translate(spec) for name, spec in objects.items()},
                 }
+                output_dir = args.output or source.parent / "build" / "main"
+                output_dir.mkdir(parents=True, exist_ok=True)
                 for name, code in files.items():
-                    source.with_name(name).write_text(code, encoding="utf-8")
+                    (output_dir / name).write_text(code, encoding="utf-8")
         else:
             code = translate(parse_spec(args.source))
             args.output.write_text(code, encoding="utf-8")
