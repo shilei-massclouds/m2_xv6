@@ -1,0 +1,11 @@
+props:
+    started: Bool = False
+
+notify() -> ():
+    requires:
+        self.started == False
+    actions:
+        self.started = True
+        ()
+    ensures:
+        self.started == True
