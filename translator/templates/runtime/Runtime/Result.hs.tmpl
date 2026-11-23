@@ -1,0 +1,26 @@
+module Runtime.Result (ExpectedResult(..), checkResult) where
+
+import Control.Exception (ErrorCall(..), try)
+import Data.List (isInfixOf)
+import System.Exit (exitFailure)
+import System.IO (hPutStrLn, stderr)
+
+data ExpectedResult = Ok | Err String
+
+checkResult :: String -> ExpectedResult -> IO () -> IO ()
+checkResult entry expected action = do
+    result <- try action
+    case (expected, result) of
+        (Ok, Right ()) -> putStrLn (entry ++ ": completed successfully")
+        (Err fragment, Left (ErrorCall message))
+            | fragment `isInfixOf` message ->
+                putStrLn (entry ++ ": received expected error: " ++ message)
+        _ -> do
+            hPutStrLn stderr (entry ++ ": expected " ++ describeExpected expected
+                ++ ", got " ++ describeActual result)
+            exitFailure
+  where
+    describeExpected Ok = "success"
+    describeExpected (Err fragment) = "an error containing " ++ show fragment
+    describeActual (Right ()) = "success"
+    describeActual (Left (ErrorCall message)) = "error: " ++ message

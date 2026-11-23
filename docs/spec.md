@@ -5,9 +5,21 @@
 ```text
 import bp.spec
 
-contention_vector: zeroCV
-entry: bp.start()
+main:
+    contention_vector: zeroCV
+    entry: bp.start()
 ```
+
+Each named block defines an executable. `make` builds them under `build/bin/`,
+and `make run` runs them in declaration order. Each entry starts with a fresh
+`Gv` and the CV declared in its block. A file with top-level
+`contention_vector` and `entry` defines a single target named `hello`.
+
+An entry block can end with `expect_result: Ok` or
+`expect_result: Err("message fragment")`. `Ok` expects normal completion.
+`Err` expects a Haskell `error` whose message contains the nonempty fragment.
+A matching result is reported and exits with status 0. A mismatch prints the
+expected and actual results to standard error and exits with status 1.
 
 ## Object specification
 
@@ -99,7 +111,8 @@ releases the guards in reverse order and prints `OBJECT.OP exited!`.
 
 ## Tests
 
-Run `make test` to build and run each `tests/*/main.spec` as a separate program.
-Each test keeps its generated sources, compiler outputs, and executable in
-its own directory under `build/tests/`. A translation, compilation, or
-runtime error fails the test. `make clean` removes the test outputs.
+Run `make test` to build and run the targets declared in each
+`tests/*/main.spec`. Each test suite keeps its generated sources, compiler
+outputs, and executables in its own directory under `build/tests/`. A
+translation or compilation failure, or a nonzero exit from a test program,
+fails the test run. `make clean` removes the test outputs.

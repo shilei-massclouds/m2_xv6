@@ -2,6 +2,7 @@ import argparse
 import re
 from dataclasses import dataclass
 from functools import cache
+from json import loads
 from os.path import relpath
 from pathlib import Path
 from string import Template
@@ -15,6 +16,7 @@ IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*({TYPE}):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
+ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
 SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
 SPIN_LOCK_GUARD = re.compile(r"GuardSpinLock\(\s*self\s*\)")
 CV_CONDITION = re.compile(r"CV\s*==\s*\(" + ",".join([r"\s*(-?[0-9]+)\s*"] * 4) + r"\)")
@@ -26,7 +28,8 @@ SYNC_PRIMITIVES = {
     "LocalMultiTasks.enable": "localMultiTasksEnable",
     "RemoteCpus.enable": "remoteCpusEnable",
 }
-QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+STRING = r'"(?:\\.|[^"\\])*"'
+QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|(,)")
 VALUE_NAMES = {"show", "True", "False"}
 TOKEN = re.compile(
@@ -499,12 +502,70 @@ def load_objects(imports):
     return dict(sorted(objects.items()))
 
 
-def translate_main(source, lines, imports, objects):
-    if len(lines) != 2 or any(line.indent for line in lines):
+def entry_targets(source, lines):
+    if (
+        lines
+        and lines[0].text.startswith("contention_vector:")
+        and all(line.indent == 0 for line in lines)
+    ):
+        return {"hello": lines}
+
+    targets = {}
+    block = None
+    for line in lines:
+        if line.indent == 4 and block is not None:
+            block.append(line)
+            continue
+        header = ENTRY_TARGET.fullmatch(line.text)
+        if line.indent or not header:
+            raise ValueError(
+                f"{source}:{line.number}: expected a target name followed by ':'"
+            )
+        name = header[1]
+        if name in targets:
+            raise ValueError(f"{source}:{line.number}: duplicate target {name}")
+        block = targets[name] = []
+    if not targets:
+        raise ValueError(f"{source}: expected at least one target")
+    return targets
+
+
+def haskell_string(value):
+    escaped = []
+    for char in value:
+        if char in '\\"':
+            escaped.append("\\" + char)
+        elif not char.isprintable():
+            escaped.append(f"\\{ord(char)}\\&")
+        else:
+            escaped.append(char)
+    return '"' + "".join(escaped) + '"'
+
+
+def result_expectation(source, line):
+    if re.fullmatch(r"expect_result:\s*Ok", line.text):
+        return "Ok"
+    match = re.fullmatch(rf"expect_result:\s*Err\(\s*({STRING})\s*\)", line.text)
+    if match:
+        try:
+            message = loads(match[1])
+        except ValueError as error:
+            raise ValueError(
+                f"{source}:{line.number}: invalid error message string"
+            ) from error
+        if message:
+            return f"(Err {haskell_string(message)})"
+    raise ValueError(
+        f'{source}:{line.number}: expected expect_result: Ok or Err("nonempty message")'
+    )
+
+
+def translate_main(source, name, lines, imports, objects):
+    if len(lines) not in (2, 3):
         raise ValueError(
-            f"{source}: expected contention_vector and entry after imports"
+            f"{source}: target {name} needs contention_vector and entry, optionally followed by expect_result"
         )
-    cv, entry = lines
+    cv, entry, *expectation = lines
     initializer = re.fullmatch(r"contention_vector:\s*(zeroCV)", cv.text)
     if not initializer:
         raise ValueError(f"{source}:{cv.number}: expected contention_vector: zeroCV")
@@ -537,6 +598,11 @@ def translate_main(source, lines, imports, objects):
         )
         invocation = f"({binding} {values})"
     returns_unit = operation.result == "()"
+    expect_call = ""
+    if expectation:
+        expected = result_expectation(source, expectation[0])
+        entry_name = haskell_string(f"{target}.{method}({parameters})")
+        expect_call = f"checkResult {entry_name} {expected} $ "
     return load_template("main").substitute(
         source=source.name,
         module=module_name(spec.source),
@@ -545,6 +611,10 @@ def translate_main(source, lines, imports, objects):
         contention_vector=initializer[1],
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
+        expect_import="import Runtime.Result (ExpectedResult(..), checkResult)\n"
+        if expect_call
+        else "",
+        expect_call=expect_call,
     )
 
 
@@ -592,13 +662,14 @@ def translate_global(source, specs):
     )
 
 
-def make_dependencies(objects):
+def make_dependencies(objects, targets):
     sources = " ".join(relpath(spec.source) for spec in objects.values())
     modules = " ".join(f"{name}.hs" for name in objects)
     # Empty rules let Make refresh the import list when a dependency is removed.
     removed_sources = f"\n{sources}:\n" if sources else ""
     return (
-        f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n{removed_sources}"
+        f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n"
+        f"PROGRAMS := {' '.join(targets)}\n{removed_sources}"
     )
 
 
@@ -627,19 +698,28 @@ def main():
         if args.project or args.make_deps:
             source = args.source.resolve()
             imports, lines = read_spec(source)
+            targets = entry_targets(source, lines)
             objects = load_objects(imports)
             if args.make_deps:
-                args.output.write_text(make_dependencies(objects), encoding="utf-8")
+                args.output.write_text(
+                    make_dependencies(objects, targets), encoding="utf-8"
+                )
             else:
                 files = {
-                    "main.hs": translate_main(source, lines, imports, objects),
                     "gv.hs": translate_global(source, objects),
                     **{f"{name}.hs": translate(spec) for name, spec in objects.items()},
+                    **{
+                        f"entries/{name}.hs": translate_main(
+                            source, name, block, imports, objects
+                        )
+                        for name, block in targets.items()
+                    },
                 }
                 output_dir = args.output or source.parent / "build" / "main"
-                output_dir.mkdir(parents=True, exist_ok=True)
                 for name, code in files.items():
-                    (output_dir / name).write_text(code, encoding="utf-8")
+                    path = output_dir / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(code, encoding="utf-8")
         else:
             code = translate(parse_spec(args.source))
             args.output.write_text(code, encoding="utf-8")

@@ -7,34 +7,41 @@ TRANSLATOR := translator/translate.py
 TEMPLATE_DIR := translator/templates
 TEMPLATES := $(wildcard $(TEMPLATE_DIR)/*.hs.tmpl)
 MAIN_DIR := $(BUILD_DIR)/main
+ENTRY_DIR := $(MAIN_DIR)/entries
+BIN_DIR := $(BUILD_DIR)/bin
 FRAMEWORK_DIR := $(BUILD_DIR)/framework
-FRAMEWORK_MODULES := $(addprefix $(FRAMEWORK_DIR)/,operation_hooks.hs Runtime/Contention.hs Runtime/SyncPrimitives.hs)
+FRAMEWORK_MODULES := $(addprefix $(FRAMEWORK_DIR)/,operation_hooks.hs Runtime/Contention.hs Runtime/Result.hs Runtime/SyncPrimitives.hs)
 
 ifneq ($(filter-out clean test,$(or $(MAKECMDGOALS),all)),)
 include $(BUILD_DIR)/specs.mk
 endif
 
-MAIN_MODULES := $(addprefix $(MAIN_DIR)/,main.hs gv.hs $(OBJECT_MODULES))
+MAIN_MODULES := $(addprefix $(MAIN_DIR)/,gv.hs $(OBJECT_MODULES))
+ENTRY_MODULES := $(addprefix $(ENTRY_DIR)/,$(addsuffix .hs,$(PROGRAMS)))
+PROGRAM_BINARIES := $(addprefix $(BIN_DIR)/,$(PROGRAMS))
 
-all: $(BUILD_DIR)/hello
+all: $(PROGRAM_BINARIES)
 
 $(BUILD_DIR)/specs.mk: $(ENTRY_SPEC) $(IMPORTED_SPECS) $(TRANSLATOR) Makefile
 	@mkdir -p $(@D)
 	@python3 $(TRANSLATOR) --make-deps $< $@
 
-$(MAIN_MODULES) &: $(BUILD_DIR)/specs.mk $(TEMPLATE_DIR) $(TEMPLATES)
+$(MAIN_MODULES) $(ENTRY_MODULES) &: $(BUILD_DIR)/specs.mk $(TEMPLATE_DIR) $(TEMPLATES)
 	@python3 $(TRANSLATOR) --project $(ENTRY_SPEC) $(MAIN_DIR)
 
 $(FRAMEWORK_MODULES): $(FRAMEWORK_DIR)/%.hs: $(TEMPLATE_DIR)/runtime/%.hs.tmpl
 	@mkdir -p $(@D)
 	@cp $< $@
 
-$(BUILD_DIR)/hello: $(MAIN_MODULES) $(FRAMEWORK_MODULES)
-	@ghc --make -outputdir $(BUILD_DIR) -o $@ $^
+ifneq ($(PROGRAM_BINARIES),)
+$(PROGRAM_BINARIES): $(BIN_DIR)/%: $(ENTRY_DIR)/%.hs $(MAIN_MODULES) $(FRAMEWORK_MODULES)
+	@mkdir -p $(@D)
+	@ghc --make -outputdir $(BUILD_DIR)/ghc/$* -o $@ $^
 	@touch $@
+endif
 
-run: $(BUILD_DIR)/hello
-	@$<
+run: all
+	@set -e; for program in $(PROGRAM_BINARIES); do "$$program"; done
 
 test:
 	@set -e; \
