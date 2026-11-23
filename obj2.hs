@@ -9,7 +9,7 @@ import qualified Gv
 import OperationHooks (withOperation)
 
 obj2_op0 :: Int -> StateT Gv IO String
-obj2_op0 arg = withOperation "obj2.op0" [] $ do
+obj2_op0 arg = withOperation "obj2" "op0" [] $ do
     self <- gets Gv.obj2
     let requires0 = arg == 0 && (Gv.obj2_value self) == 0
         ensures0 final = arg == 0 && (Gv.obj2_value final) == 1

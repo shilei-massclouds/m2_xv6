@@ -52,7 +52,7 @@ $global_record
 RECORD = Template("""data $name = $name$fields deriving (Show)""")
 
 OPERATION_CODE = Template("""$name :: $signature
-$binding = withOperation "$label" [$guards] $$ do
+$binding = withOperation "$object_name" "$operation_name" [$guards] $$ do
 $body""")
 
 GUARDED_CODE = Template('''${initial_state}    let $branches
@@ -174,14 +174,15 @@ def parse_spec(source):
 
 
 def render_operation(source, fields, operation, state_imports, qualified_imports):
-    label = f"{source.stem}.{operation.name}"
-    name = f"{source.stem}_{operation.name}"
+    object_name = source.stem
+    label = f"{object_name}.{operation.name}"
+    name = f"{object_name}_{operation.name}"
     guards = []
     for line in operation.guards:
         if not SPIN_LOCK_GUARD.fullmatch(line.text):
             raise ValueError(f"{source}:{line.number}: expected GuardSpinLock(self)")
         qualified_imports.add("Runtime.SyncPrimitives")
-        guards.append("Runtime.SyncPrimitives.guardSpinLock")
+        guards.append(f'Runtime.SyncPrimitives.guardSpinLock "{object_name}"')
 
     local_names = {
         "gv",
@@ -384,7 +385,8 @@ def render_operation(source, fields, operation, state_imports, qualified_imports
                 ]
             ),
             binding=" ".join([name, *arguments.values()]),
-            label=label,
+            object_name=object_name,
+            operation_name=operation.name,
             guards=", ".join(guards),
             body=body,
         ),

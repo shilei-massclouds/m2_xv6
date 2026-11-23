@@ -10,7 +10,7 @@ import qualified Runtime.SyncPrimitives
 import OperationHooks (withOperation)
 
 obj0_op0 :: Int -> StateT Gv IO String
-obj0_op0 arg = withOperation "obj0.op0" [Runtime.SyncPrimitives.guardSpinLock] $ do
+obj0_op0 arg = withOperation "obj0" "op0" [Runtime.SyncPrimitives.guardSpinLock "obj0"] $ do
     let requires0 = arg == 0
         ensures0 = arg == 0
         action0 = do

@@ -39,15 +39,22 @@ example, bp.spec and obj0.spec contribute bp and obj0, respectively.
 The caller and callee use the same Gv. self refers to the current object in
 each operation.
 
-Gv.cv starts as (0,0,0,0) in local IRQ, local tasks,
-remote IRQ, and remote tasks order. Actions may call LocalIrq.enable(),
-LocalIrq.disable(), Preemption.enable(), Preemption.disable(),
-LocalMultiTasks.enable(), and RemoteCpus.enable() to update this vector. Each
-of these calls yields ().
+Gv.cv starts as (0,0,0,0) in local IRQ, local tasks, remote IRQ, and remote
+tasks order. Each component starts with one global protection, which covers
+every object in that domain. A target protection covers the named object.
+Actions may call LocalIrq.enable(), LocalIrq.disable(), Preemption.enable(),
+Preemption.disable(), LocalMultiTasks.enable(), and RemoteCpus.enable(). Each
+enable increments its affected components and removes their top global
+protections if present. It is an error to enable a component whose top entry
+is a target protection. Each disable decrements its component and adds a
+global protection. These calls yield ().
 
-An optional guards section applies to the whole operation. On entry, the
-operation acquires its guards in declaration order and checks that each CV
-component is at most zero. A failed check aborts execution. A successful check
-prints OBJECT.OP entering .. and the current CV, then proceeds to requires.
-After the actions and ensures succeed, the operation releases the guards in
-reverse order and prints OBJECT.OP exited!.
+An optional guards section applies to the whole operation. GuardSpinLock(self)
+adds global protection to the two local components and protection for self to
+the two remote components. On entry, the operation acquires its guards in
+declaration order. Each CV component must be at most zero and include a global
+protection or a target protection for the operation's object anywhere in its
+stack. A failed check aborts execution and reports the affected components.
+A successful check prints OBJECT.OP entering .. and the current CV, then
+proceeds to requires. After the actions and ensures succeed, the operation
+releases the guards in reverse order and prints OBJECT.OP exited!.

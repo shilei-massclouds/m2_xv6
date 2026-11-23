@@ -9,7 +9,7 @@ import qualified Runtime.SyncPrimitives
 import OperationHooks (withOperation)
 
 bp_start :: StateT Gv IO ()
-bp_start = withOperation "bp.start" [] $ do
+bp_start = withOperation "bp" "start" [] $ do
     _ <- Runtime.SyncPrimitives.localIrqEnable
     _ <- Runtime.SyncPrimitives.localMultiTasksEnable
     _ <- Runtime.SyncPrimitives.remoteCpusEnable
