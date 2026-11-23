@@ -17,6 +17,7 @@ ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
 SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
 SPIN_LOCK_GUARD = re.compile(r"GuardSpinLock\(\s*self\s*\)")
+CV_CONDITION = re.compile(r"CV\s*==\s*\(" + ",".join([r"\s*(-?[0-9]+)\s*"] * 4) + r"\)")
 SYNC_PRIMITIVES = {
     "LocalIrq.enable": "localIrqEnable",
     "LocalIrq.disable": "localIrqDisable",
@@ -247,6 +248,8 @@ def render_operation(spec, operation, state_imports, qualified_imports):
     local_names = {
         "gv",
         "final",
+        "initialCV",
+        "finalCV",
         "result",
         "updated",
         "gets",
@@ -293,14 +296,32 @@ def render_operation(spec, operation, state_imports, qualified_imports):
             pieces.append(text)
         return "".join(pieces), reads_self
 
-    def conditions(lines, state):
-        rendered = [expression(line, line.text, state) for line in lines]
-        expressions = [value for value, _ in rendered]
+    def conditions(lines, self_name, cv_name):
+        expressions = []
+        reads = {}
+        for line in lines:
+            if re.match(r"CV\b", line.text):
+                comparison = CV_CONDITION.fullmatch(line.text)
+                if not comparison:
+                    raise ValueError(
+                        f"{source}:{line.number}: expected CV == (a, b, c, d)"
+                    )
+                qualified_imports.update(("Gv", "Runtime.Contention"))
+                reads[cv_name] = "gets (Runtime.Contention.cvLevels . Gv.cv)"
+                expected = ", ".join(comparison.groups())
+                expressions.append(f"{cv_name} == ({expected})")
+            else:
+                value, reads_self = expression(line, line.text, self_name)
+                if reads_self:
+                    reads[self_name] = f"gets {object_field}"
+                expressions.append(value)
+        if reads:
+            state_imports.add("gets")
         if len(expressions) <= 1:
             condition = next(iter(expressions), "True")
         else:
             condition = " && ".join(f"({value})" for value in expressions)
-        return condition, any(reads_self for _, reads_self in rendered)
+        return condition, reads
 
     def render_action(line):
         assignment = ASSIGNMENT.fullmatch(line.text)
@@ -366,7 +387,7 @@ def render_operation(spec, operation, state_imports, qualified_imports):
     branches = []
     first = operation.branches[0]
     direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
-    reads_initial_state = False
+    initial_reads = {}
     for index, branch in enumerate(operation.branches):
         if not branch.actions:
             raise ValueError(f"{source}: {label} branch {index} needs an action")
@@ -374,17 +395,16 @@ def render_operation(spec, operation, state_imports, qualified_imports):
         last_action = render_action(branch.actions[-1])
         ensures_definition = ""
         if branch.ensures:
-            ensures, reads_final_state = conditions(branch.ensures, "final")
+            ensures, final_reads = conditions(branch.ensures, "final", "finalCV")
             actions.append(f"result <- {last_action}")
-            condition = f"ensures{index}"
-            argument = " final" if reads_final_state else ""
-            ensures_definition = f"        {condition}{argument} = {ensures}\n"
-            if reads_final_state:
-                state_imports.add("gets")
-                actions.append(f"final <- gets {object_field}")
+            condition = " ".join([f"ensures{index}", *final_reads])
+            ensures_definition = f"        {condition} = {ensures}\n"
+            actions.extend(
+                f"{variable} <- {read}" for variable, read in final_reads.items()
+            )
             actions.append(
                 load_template("ensures", fragment=True).substitute(
-                    index=index, condition=condition + argument, label=label
+                    index=index, condition=condition, label=label
                 )
             )
         else:
@@ -393,8 +413,8 @@ def render_operation(spec, operation, state_imports, qualified_imports):
         if direct:
             body = indent(action_body, "    ")
             continue
-        requires, reads_self = conditions(branch.requires, "self")
-        reads_initial_state |= reads_self
+        requires, reads = conditions(branch.requires, "self", "initialCV")
+        initial_reads.update(reads)
         branches.append(
             load_template("branch", fragment=True).substitute(
                 index=index,
@@ -404,10 +424,9 @@ def render_operation(spec, operation, state_imports, qualified_imports):
             )
         )
     if not direct:
-        initial_state = ""
-        if reads_initial_state:
-            state_imports.add("gets")
-            initial_state = f"    self <- gets {object_field}\n"
+        initial_state = "".join(
+            f"    {variable} <- {read}\n" for variable, read in initial_reads.items()
+        )
         body = load_template("branch-selection", fragment=True).substitute(
             initial_state=initial_state,
             branches="\n\n        ".join(branches),

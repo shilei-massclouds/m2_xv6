@@ -2,6 +2,7 @@ module Runtime.Contention
     ( ContentionVector(..)
     , Protection(..)
     , zeroCV
+    , cvLevels
     , protect
     , unprotect
     , expose
@@ -23,12 +24,15 @@ data ContentionVector = ContentionVector
     }
 
 instance Show ContentionVector where
-    show cv = show
-        ( level (localIrq cv)
-        , level (localTasks cv)
-        , level (remoteIrq cv)
-        , level (remoteTasks cv)
-        )
+    show = show . cvLevels
+
+cvLevels :: ContentionVector -> (Int, Int, Int, Int)
+cvLevels cv =
+    ( level (localIrq cv)
+    , level (localTasks cv)
+    , level (remoteIrq cv)
+    , level (remoteTasks cv)
+    )
 
 zeroCV :: ContentionVector
 zeroCV = ContentionVector initial initial initial initial

@@ -64,6 +64,11 @@ Expressions can use `self.FIELD`, the operation's arguments, literals, and
 `show(expression)`. The supported operators are `+`, `-`, `*`, `/`,
 `==`, `/=`, `<`, `<=`, `>`, `>=`, `&&`, and `||`. Use parentheses for grouping.
 
+In `requires` and `ensures`, a separate condition line can compare the four
+contention counts against a tuple of integer literals, as in
+`CV == (0, 0, 0, 0)`. `requires` reads the CV after guard acquisition.
+`ensures` reads it after the actions and before guard release.
+
 ## Global state and contention
 
 Each object reachable from `main.spec` through imports contributes one direct
@@ -91,3 +96,10 @@ stack. A failed check aborts execution and reports the affected components.
 A successful check prints `OBJECT.OP entering ..` and the current CV, then
 proceeds to `requires`. After the `actions` and `ensures` succeed, the operation
 releases the guards in reverse order and prints `OBJECT.OP exited!`.
+
+## Tests
+
+Run `make test` to build and run each `tests/*/main.spec` as a separate program.
+Each test keeps its generated sources, compiler outputs, and executable in
+its own directory under `build/tests/`. A translation, compilation, or
+runtime error fails the test. `make clean` removes the test outputs.
