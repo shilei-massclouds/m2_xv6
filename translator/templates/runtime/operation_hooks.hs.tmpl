@@ -7,11 +7,11 @@ import Gv (Gv(cv))
 import Runtime.Contention (contentionViolation)
 import Runtime.SyncPrimitives (Guard, acquire)
 
-enter :: String -> String -> [Guard] -> StateT Gv IO [StateT Gv IO ()]
-enter object name guards = do
+enter :: String -> String -> [Guard] -> [String] -> StateT Gv IO [StateT Gv IO ()]
+enter object name guards protectedBy = do
     releases <- mapM acquire guards
     current <- gets cv
-    case contentionViolation object name current of
+    case contentionViolation (object : protectedBy) name current of
         Just violation -> liftIO (throwIO violation)
         Nothing -> pure ()
     liftIO $ putStrLn (name ++ " entering .. CV=" ++ show current)
@@ -22,10 +22,10 @@ exit name releases = do
     sequence_ (reverse releases)
     liftIO $ putStrLn (name ++ " exited!")
 
-withOperation :: String -> String -> [Guard] -> StateT Gv IO a -> StateT Gv IO a
-withOperation object operation guards action = do
+withOperation :: String -> String -> [Guard] -> [String] -> StateT Gv IO a -> StateT Gv IO a
+withOperation object operation guards protectedBy action = do
     let name = object ++ "." ++ operation
-    releases <- enter object name guards
+    releases <- enter object name guards protectedBy
     result <- action
     exit name releases
     pure result

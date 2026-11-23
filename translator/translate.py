@@ -67,6 +67,7 @@ class Operation:
     arguments: dict[str, str]
     result: str
     guards: list[Line]
+    protected_by: list[Line]
     branches: list[Branch]
 
 
@@ -218,9 +219,19 @@ def parse_spec(source):
                 )
             arguments[argument] = type_name
 
-        guards = []
-        if index < len(lines) and lines[index].text == "guards:":
-            guards = section("guards:")
+        sections = {}
+        while index < len(lines) and lines[index].text in {"guards:", "protected_by:"}:
+            heading = lines[index].text
+            if heading in sections:
+                raise ValueError(f"{source}:{lines[index].number}: duplicate {heading}")
+            sections[heading] = section(heading)
+        guards = sections.get("guards:", [])
+        protected_by = sections.get("protected_by:", [])
+        for line in protected_by:
+            if not re.fullmatch(IDENTIFIER, line.text):
+                raise ValueError(
+                    f"{source}:{line.number}: expected an object name in protected_by"
+                )
 
         branches = [
             Branch(section("requires:"), section("actions:"), section("ensures:"))
@@ -229,7 +240,9 @@ def parse_spec(source):
             branches.append(
                 Branch(section("requires:"), section("actions:"), section("ensures:"))
             )
-        operations[name] = Operation(name, arguments, result, guards, branches)
+        operations[name] = Operation(
+            name, arguments, result, guards, protected_by, branches
+        )
     if not operations:
         raise ValueError(f"{source}: expected at least one operation")
     return ObjectSpec(source, imports, fields, operations)
@@ -455,6 +468,9 @@ def render_operation(spec, operation, state_imports, qualified_imports):
             object_name=object_name,
             operation_name=operation.name,
             guards=", ".join(guards),
+            protected_by=", ".join(
+                haskell_string(line.text) for line in operation.protected_by
+            ),
             body=body,
         ),
     )
@@ -499,6 +515,13 @@ def load_objects(imports):
         spec = parse_spec(source)
         objects[source.stem] = spec
         pending.extend(spec.imports.values())
+    for spec in objects.values():
+        for operation in spec.operations.values():
+            for line in operation.protected_by:
+                if line.text not in objects:
+                    raise ValueError(
+                        f"{spec.source}:{line.number}: unknown protected_by object {line.text}"
+                    )
     return dict(sorted(objects.items()))
 
 
