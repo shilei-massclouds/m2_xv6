@@ -105,7 +105,7 @@ def read_spec(source):
     lines = [
         Line(number, len(raw) - len(raw.lstrip(" ")), raw.strip())
         for number, raw in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
-        if raw.strip()
+        if raw.strip() and not raw.lstrip().startswith("#")
     ]
     imports = {}
     for index, line in enumerate(lines):

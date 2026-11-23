@@ -45,6 +45,7 @@ props:
 
 ## Declarations and imports
 
+Lines whose first non-whitespace character is `#` are comments.
 Use four spaces per indentation level. A specification has zero or more
 fields and one or more operations.
 Each operation takes zero or more typed arguments and has one return type.

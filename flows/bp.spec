@@ -8,6 +8,8 @@ start() -> ():
     actions:
         io.printk()
 
+        # The boot processor's kernel thread runs from boot into the scheduler.
+        # User processes can never preempt this thread.
         Preemption.disable()
         smp_started.notify()
         RemoteCpus.enable()
