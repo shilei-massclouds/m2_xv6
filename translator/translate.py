@@ -33,7 +33,8 @@ QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|(,)")
 VALUE_NAMES = {"show", "True", "False"}
 TOKEN = re.compile(
-    QUOTED + rf"|self\.(?P<field>{IDENTIFIER})|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
+    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
     r"|==|/=|<=|>=|&&|\|\||[-+*/<>()]|\s+"
 )
@@ -248,7 +249,7 @@ def parse_spec(source):
     return ObjectSpec(source, imports, fields, operations)
 
 
-def render_operation(spec, operation, state_imports, qualified_imports):
+def render_operation(spec, operation, state_imports, qualified_imports, objects):
     source = spec.source
     fields = spec.fields
     object_name = source.stem
@@ -263,11 +264,11 @@ def render_operation(spec, operation, state_imports, qualified_imports):
 
     local_names = {
         "gv",
-        "final",
-        "initialCV",
-        "finalCV",
+        "before",
+        "after",
         "result",
         "updated",
+        "get",
         "gets",
         "pure",
         "state",
@@ -292,29 +293,53 @@ def render_operation(spec, operation, state_imports, qualified_imports):
             return f"Gv.{type_name}"
         return type_name
 
-    def expression(line, value, state):
+    def expression(line, value, self_state, *, snapshot=None):
         pieces = []
-        reads_self = False
+        reads_state = False
         for token in expression_tokens(source, line.number, value):
             text = token[0]
             field = token["field"]
             identifier = token["name"]
             if field:
-                if field not in fields:
-                    raise ValueError(f"{source}:{line.number}: unknown field {field}")
-                reads_self = True
+                target = token["object"]
+                if target == "self":
+                    if field not in fields:
+                        raise ValueError(
+                            f"{source}:{line.number}: unknown field {field}"
+                        )
+                    text = f"(Gv.{object_name}_{field} {self_state})"
+                else:
+                    if snapshot is None:
+                        raise ValueError(
+                            f"{source}:{line.number}: {text} is only allowed in requires or ensures"
+                        )
+                    target_source = spec.imports.get(target)
+                    if target_source is None:
+                        raise ValueError(
+                            f"{source}:{line.number}: object {target} needs a direct import"
+                        )
+                    target_spec = (
+                        objects[target]
+                        if objects is not None
+                        else parse_spec(target_source)
+                    )
+                    if field not in target_spec.fields:
+                        raise ValueError(
+                            f"{source}:{line.number}: unknown field {text}"
+                        )
+                    text = f"(Gv.{target}_{field} (Gv.{target} {snapshot}))"
+                reads_state = True
                 qualified_imports.add("Gv")
-                text = f"(Gv.{source.stem}_{field} {state})"
             elif identifier in arguments:
                 text = arguments[identifier]
             elif identifier and identifier not in VALUE_NAMES:
                 raise ValueError(f"{source}:{line.number}: unknown name {identifier}")
             pieces.append(text)
-        return "".join(pieces), reads_self
+        return "".join(pieces), reads_state
 
-    def conditions(lines, self_name, cv_name):
+    def conditions(lines, snapshot):
         expressions = []
-        reads = {}
+        reads_state = False
         for line in lines:
             if re.match(r"CV\b", line.text):
                 comparison = CV_CONDITION.fullmatch(line.text)
@@ -323,21 +348,24 @@ def render_operation(spec, operation, state_imports, qualified_imports):
                         f"{source}:{line.number}: expected CV == (a, b, c, d)"
                     )
                 qualified_imports.update(("Gv", "Runtime.Contention"))
-                reads[cv_name] = "gets (Runtime.Contention.cvLevels . Gv.cv)"
                 expected = ", ".join(comparison.groups())
-                expressions.append(f"{cv_name} == ({expected})")
+                value = (
+                    f"Runtime.Contention.cvLevels (Gv.cv {snapshot}) == ({expected})"
+                )
+                reads_state = True
             else:
-                value, reads_self = expression(line, line.text, self_name)
-                if reads_self:
-                    reads[self_name] = f"gets {object_field}"
-                expressions.append(value)
-        if reads:
-            state_imports.add("gets")
+                value, reads = expression(
+                    line, line.text, f"({object_field} {snapshot})", snapshot=snapshot
+                )
+                reads_state |= reads
+            expressions.append(value)
+        if reads_state:
+            state_imports.add("get")
         if len(expressions) <= 1:
             condition = next(iter(expressions), "True")
         else:
             condition = " && ".join(f"({value})" for value in expressions)
-        return condition, reads
+        return condition, reads_state
 
     def render_action(line):
         assignment = ASSIGNMENT.fullmatch(line.text)
@@ -403,7 +431,7 @@ def render_operation(spec, operation, state_imports, qualified_imports):
     branches = []
     first = operation.branches[0]
     direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
-    initial_reads = {}
+    reads_before = False
     for index, branch in enumerate(operation.branches):
         if not branch.actions:
             raise ValueError(f"{source}: {label} branch {index} needs an action")
@@ -411,13 +439,13 @@ def render_operation(spec, operation, state_imports, qualified_imports):
         last_action = render_action(branch.actions[-1])
         ensures_definition = ""
         if branch.ensures:
-            ensures, final_reads = conditions(branch.ensures, "final", "finalCV")
+            ensures, reads_after = conditions(branch.ensures, "after")
             actions.append(f"result <- {last_action}")
-            condition = " ".join([f"ensures{index}", *final_reads])
+            condition = f"ensures{index}"
+            if reads_after:
+                condition += " after"
+                actions.append("after <- get")
             ensures_definition = f"        {condition} = {ensures}\n"
-            actions.extend(
-                f"{variable} <- {read}" for variable, read in final_reads.items()
-            )
             actions.append(
                 load_template("ensures", fragment=True).substitute(
                     index=index, condition=condition, label=label
@@ -429,8 +457,8 @@ def render_operation(spec, operation, state_imports, qualified_imports):
         if direct:
             body = indent(action_body, "    ")
             continue
-        requires, reads = conditions(branch.requires, "self", "initialCV")
-        initial_reads.update(reads)
+        requires, reads = conditions(branch.requires, "before")
+        reads_before |= reads
         branches.append(
             load_template("branch", fragment=True).substitute(
                 index=index,
@@ -440,11 +468,8 @@ def render_operation(spec, operation, state_imports, qualified_imports):
             )
         )
     if not direct:
-        initial_state = "".join(
-            f"    {variable} <- {read}\n" for variable, read in initial_reads.items()
-        )
         body = load_template("branch-selection", fragment=True).substitute(
-            initial_state=initial_state,
+            initial_state="    before <- get\n" if reads_before else "",
             branches="\n\n        ".join(branches),
             dispatch="\n".join(
                 load_template("dispatch", fragment=True).substitute(index=index)
@@ -476,12 +501,12 @@ def render_operation(spec, operation, state_imports, qualified_imports):
     )
 
 
-def translate(spec):
+def translate(spec, objects=None):
     module = module_name(spec.source)
     state_imports = {"StateT"}
     qualified_imports = set()
     rendered = [
-        render_operation(spec, operation, state_imports, qualified_imports)
+        render_operation(spec, operation, state_imports, qualified_imports, objects)
         for operation in spec.operations.values()
     ]
     return load_template("object").substitute(
@@ -730,7 +755,10 @@ def main():
             else:
                 files = {
                     "gv.hs": translate_global(source, objects),
-                    **{f"{name}.hs": translate(spec) for name, spec in objects.items()},
+                    **{
+                        f"{name}.hs": translate(spec, objects)
+                        for name, spec in objects.items()
+                    },
                     **{
                         f"entries/{name}.hs": translate_main(
                             source, name, block, imports, objects

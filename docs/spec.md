@@ -80,10 +80,14 @@ Expressions can use `self.FIELD`, the operation's arguments, literals, and
 `show(expression)`. The supported operators are `+`, `-`, `*`, `/`,
 `==`, `/=`, `<`, `<=`, `>`, `>=`, `&&`, and `||`. Use parentheses for grouping.
 
+`requires` and `ensures` can read `OBJECT.FIELD` from a directly imported
+object. All conditions in a phase read the same `Gv` snapshot. `requires`
+reads it after guard acquisition and before the actions. `ensures` reads it
+after the actions and before guard release.
+
 In `requires` and `ensures`, a separate condition line can compare the four
 contention counts against a tuple of integer literals, as in
-`CV == (0, 0, 0, 0)`. `requires` reads the CV after guard acquisition.
-`ensures` reads it after the actions and before guard release.
+`CV == (0, 0, 0, 0)`.
 
 ## Global state and contention
 

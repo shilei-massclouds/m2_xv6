@@ -5,6 +5,7 @@ props:
 
 start() -> ():
     requires:
+        smp_started.started == False
     actions:
         io.printk()
 
@@ -18,3 +19,4 @@ start() -> ():
         io.printk()
         ()
     ensures:
+        smp_started.started == True
