@@ -137,9 +137,10 @@ with its original counts and protections. A failed check reports the violated
 domains, the environment, visibility, and effective vectors, and the stacks for
 the violated domains.
 
-A successful check prints `OBJECT.OP entering ..` and the current CV, then
-proceeds to `requires`. After the `actions` and `ensures` succeed, the operation
-releases the guards in reverse order and prints `OBJECT.OP exited!`.
+A successful check prints `OBJECT.OP entering ..` followed by the same three
+vector rows, then proceeds to `requires`. After the `actions` and `ensures`
+succeed, the operation releases the guards in reverse order and prints
+`OBJECT.OP exited!`.
 
 ## Tests
 
