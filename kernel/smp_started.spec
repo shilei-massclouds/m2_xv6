@@ -1,3 +1,6 @@
+guards:
+    GuardSmpAtomic(self)
+
 props:
     started: Bool = False
 

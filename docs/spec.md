@@ -29,6 +29,9 @@ and exits with status 1.
 ```text
 import %PATH/OBJECT.spec
 
+guards:
+    GuardSmpAtomic(self)
+
 props:
     %FIELD: %TYPE = %VALUE
 
@@ -107,12 +110,18 @@ protections if present. It is an error to enable a component whose top entry
 is a target protection. Each `disable` decrements its component and adds a
 global protection. These calls yield `()`.
 
-An optional `guards` section applies to the whole operation. `GuardSpinLock(self)`
-adds global protection to the two local components and protection for `self` to
-the two remote components. On entry, the operation acquires its guards in
-declaration order. Each CV component must be at most zero and include a global
-protection or a target protection for the operation's object anywhere in its
-stack. A failed check aborts execution and reports the affected components.
+An optional `guards` section before `props` applies to every operation on the
+object. On entry, each operation acquires the object guards in declaration
+order, then any guards declared by that operation in declaration order.
+
+`GuardSpinLock(self)` adds global protection to the two local components and
+protection for `self` to the two remote components. `GuardSmpAtomic(self)`
+decrements all four components and pushes target protection for `self` onto all
+four stacks. Its release pops those entries and increments the four components.
+
+Each CV component must be at most zero and include a global protection or a
+target protection for the operation's object anywhere in its stack. A failed
+check aborts execution and reports the affected components.
 A successful check prints `OBJECT.OP entering ..` and the current CV, then
 proceeds to `requires`. After the `actions` and `ensures` succeed, the operation
 releases the guards in reverse order and prints `OBJECT.OP exited!`.

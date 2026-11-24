@@ -9,11 +9,13 @@ start() -> ():
     actions:
         io.printk()
 
-        # The boot processor's kernel thread runs from boot into the scheduler.
-        # User processes can never preempt this thread.
+        # bp will never be preempted.
         Preemption.disable()
-        smp_started.notify()
+        # marker: cpu competitors will appear.
         RemoteCpus.enable()
+        smp_started.notify()
+
+        # marker: local task competitors will appear.
         LocalMultiTasks.enable()
 
         io.printk()

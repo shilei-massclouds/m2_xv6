@@ -1,6 +1,7 @@
 module Runtime.SyncPrimitives
     ( Guard(acquire)
     , guardSpinLock
+    , guardSmpAtomic
     , localIrqEnable
     , localIrqDisable
     , preemptionEnable
@@ -13,7 +14,7 @@ import Control.Monad.State.Strict (StateT, gets, modify')
 import Gv (Gv(cv))
 import Runtime.Contention (ContentionVector(..), Protection(..), expose, protect, unprotect)
 
--- Each acquisition returns a release action with its saved state.
+-- Acquiring a guard returns the action that releases it.
 newtype Guard = Guard {acquire :: StateT Gv IO (StateT Gv IO ())}
 
 -- Evaluate the vector here so invalid stack updates fail at the primitive call.
@@ -59,3 +60,15 @@ guardSpinLock target = Guard $ do
         , remoteIrq = unprotect protection (remoteIrq current)
         , remoteTasks = unprotect protection (remoteTasks current)
         }
+
+guardSmpAtomic :: String -> Guard
+guardSmpAtomic target = Guard $ do
+    let protection = Target target
+        adjustDomains adjust current = current
+            { localIrq = adjust (localIrq current)
+            , localTasks = adjust (localTasks current)
+            , remoteIrq = adjust (remoteIrq current)
+            , remoteTasks = adjust (remoteTasks current)
+            }
+    updateCV (adjustDomains (protect protection))
+    pure (updateCV (adjustDomains (unprotect protection)))

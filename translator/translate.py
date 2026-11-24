@@ -18,8 +18,12 @@ ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
 ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
 SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
-SPIN_LOCK_GUARD = re.compile(r"GuardSpinLock\(\s*self\s*\)")
+GUARD_CALL = re.compile(r"([A-Z][A-Za-z0-9_]*)\(\s*self\s*\)")
 CV_CONDITION = re.compile(r"CV\s*==\s*\(" + ",".join([r"\s*(-?[0-9]+)\s*"] * 4) + r"\)")
+GUARDS = {
+    "GuardSpinLock": "guardSpinLock",
+    "GuardSmpAtomic": "guardSmpAtomic",
+}
 SYNC_PRIMITIVES = {
     "LocalIrq.enable": "localIrqEnable",
     "LocalIrq.disable": "localIrqDisable",
@@ -83,6 +87,7 @@ class Field:
 class ObjectSpec:
     source: Path
     imports: dict[str, Path]
+    guards: list[Line]
     fields: dict[str, Field]
     operations: dict[str, Operation]
 
@@ -178,14 +183,17 @@ def parse_spec(source):
         index += 1
         return match, line.number
 
-    def section(header):
+    def section(header, indentation=4):
         nonlocal index
-        take(4, re.compile(header), header)
+        take(indentation, re.compile(header), header)
         start = index
-        while index < len(lines) and lines[index].indent == 8:
+        while index < len(lines) and lines[index].indent == indentation + 4:
             index += 1
         return lines[start:index]
 
+    object_guards = (
+        section("guards:", 0) if lines and lines[0].text == "guards:" else []
+    )
     take(0, re.compile("props:"), "props:")
     fields = {}
     while index < len(lines) and lines[index].indent == 4:
@@ -246,7 +254,7 @@ def parse_spec(source):
         )
     if not operations:
         raise ValueError(f"{source}: expected at least one operation")
-    return ObjectSpec(source, imports, fields, operations)
+    return ObjectSpec(source, imports, object_guards, fields, operations)
 
 
 def render_operation(spec, operation, state_imports, qualified_imports, objects):
@@ -256,11 +264,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
     guards = []
-    for line in operation.guards:
-        if not SPIN_LOCK_GUARD.fullmatch(line.text):
-            raise ValueError(f"{source}:{line.number}: expected GuardSpinLock(self)")
+    for line in [*spec.guards, *operation.guards]:
+        call = GUARD_CALL.fullmatch(line.text)
+        if not call or call[1] not in GUARDS:
+            expected = " or ".join(f"{guard}(self)" for guard in GUARDS)
+            raise ValueError(f"{source}:{line.number}: expected {expected}")
         qualified_imports.add("Runtime.SyncPrimitives")
-        guards.append(f'Runtime.SyncPrimitives.guardSpinLock "{object_name}"')
+        guards.append(f'Runtime.SyncPrimitives.{GUARDS[call[1]]} "{object_name}"')
 
     local_names = {
         "gv",

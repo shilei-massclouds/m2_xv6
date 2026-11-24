@@ -1,4 +1,5 @@
 import worker.spec
+import atomic.spec
 
 props:
 
@@ -56,4 +57,24 @@ enable_remote_while_held() -> ():
         CV == (-1, -1, -1, -1)
     actions:
         RemoteCpus.enable()
+    ensures:
+
+check_smp_atomic() -> ():
+    requires:
+    actions:
+        LocalIrq.enable()
+        LocalMultiTasks.enable()
+        RemoteCpus.enable()
+        atomic.check()
+        atomic.check_with_spin_lock()
+    ensures:
+        CV == (1, 1, 1, 1)
+
+call_other_under_smp_atomic() -> ():
+    requires:
+    actions:
+        LocalIrq.enable()
+        LocalMultiTasks.enable()
+        RemoteCpus.enable()
+        atomic.call_worker()
     ensures:

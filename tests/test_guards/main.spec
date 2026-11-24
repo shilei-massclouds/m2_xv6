@@ -14,3 +14,13 @@ remote_enable_while_locked:
     contention_vector: zeroCV
     entry: spin_lock.enable_remote_while_held()
     expect_result: Err("cannot enable competitors under protection for \"spin_lock\"")
+
+smp_atomic_object_guards:
+    contention_vector: zeroCV
+    entry: spin_lock.check_smp_atomic()
+    expect_result: Ok
+
+smp_atomic_wrong_target:
+    contention_vector: zeroCV
+    entry: spin_lock.call_other_under_smp_atomic()
+    expect_result: Err("Contention invariant violated for worker.check:\n    violated domains: localIrq, localTasks, remoteIrq, remoteTasks\n    CV = (localIrq=0, localTasks=0, remoteIrq=0, remoteTasks=0)")
