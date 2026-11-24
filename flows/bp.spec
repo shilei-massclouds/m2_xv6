@@ -1,6 +1,8 @@
 import ../kernel/io.spec
 import ../kernel/smp_started.spec
 
+visibility: CPUSCOPE_CV
+
 props:
 
 start() -> ():

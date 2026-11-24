@@ -2,7 +2,10 @@ module Runtime.Contention
     ( ContentionVector(..)
     , ContentionViolation
     , Protection(..)
+    , Visibility
     , zeroCV
+    , fullScopeCV
+    , cpuScopeCV
     , cvLevels
     , protect
     , unprotect
@@ -11,7 +14,7 @@ module Runtime.Contention
     ) where
 
 import Control.Exception (Exception(..))
-import Data.List (intercalate)
+import Data.List (intercalate, transpose)
 import Text.Printf (printf)
 
 data Protection = Global | Target String deriving (Eq, Show)
@@ -27,6 +30,12 @@ data ContentionVector = ContentionVector
     , remoteIrq :: !ContentionDomain
     , remoteTasks :: !ContentionDomain
     }
+
+data Visibility = Visibility !Int !Int !Int !Int
+
+fullScopeCV, cpuScopeCV :: Visibility
+fullScopeCV = Visibility 1 1 1 1
+cpuScopeCV  = Visibility 1 1 0 0
 
 instance Show ContentionVector where
     show = show . cvLevels
@@ -65,32 +74,45 @@ expose (ContentionDomain count (Global : rest)) = ContentionDomain (count + 1) r
 expose (ContentionDomain _ (Target target : _)) =
     error ("cannot enable competitors under protection for " ++ show target)
 
-contentionViolation :: [String] -> String -> ContentionVector -> Maybe ContentionViolation
-contentionViolation targets operation cv
+contentionViolation :: [String] -> String -> ContentionVector -> Visibility -> Maybe ContentionViolation
+contentionViolation targets operation cv (Visibility localIrqScope localTasksScope remoteIrqScope remoteTasksScope)
     | null violations = Nothing
     | otherwise = Just (ContentionViolation report)
   where
     domains =
-        [ ("localIrq", localIrq cv)
-        , ("localTasks", localTasks cv)
-        , ("remoteIrq", remoteIrq cv)
-        , ("remoteTasks", remoteTasks cv)
+        [ ("localIrq", localIrq cv, localIrqScope)
+        , ("localTasks", localTasks cv, localTasksScope)
+        , ("remoteIrq", remoteIrq cv, remoteIrqScope)
+        , ("remoteTasks", remoteTasks cv, remoteTasksScope)
         ]
+    checkedDomains =
+        [(name, domain, visible, min (level domain) visible) | (name, domain, visible) <- domains]
     violations =
         [ (name, domain)
-        | (name, domain) <- domains
-        , level domain > 0 || not (any covers (protections domain))
+        | (name, domain, visible, effective) <- checkedDomains
+        , visible /= 0
+        , effective > 0 || not (hasProtection domain)
         ]
+    hasProtection = any covers . protections
     covers Global = True
     covers (Target target) = target `elem` targets
 
     report = intercalate "\n" $
         [ "Contention invariant violated for " ++ operation ++ ":"
         , "    violated domains: " ++ intercalate ", " (map fst violations)
-        , "    CV = (" ++ intercalate ", " cvValues ++ ")"
-        , "    required protection = " ++ intercalate " or " (map show (Global : map Target targets))
+        ] ++
+        zipWith formatRow ["environment", "visibility", "effective"] (transpose cvColumns) ++
+        [ "    required protection = " ++ intercalate " or " (map show (Global : map Target targets))
+        | any (\(_, domain) -> level domain <= 0 && not (hasProtection domain)) violations
         ] ++
         [ printf "    %-11s stack = %s" name (show (protections domain))
         | (name, domain) <- violations
         ]
-    cvValues = [name ++ "=" ++ show (level domain) | (name, domain) <- domains]
+    cvColumns =
+        [ [printf "%s=%*d" name width value | value <- values]
+        | (name, domain, visible, effective) <- checkedDomains
+        , let values = [level domain, visible, effective]
+              width = maximum (map (length . show) values)
+        ]
+    formatRow :: String -> [String] -> String
+    formatRow label values = printf "    %-11s = (%s)" label (intercalate ", " values)

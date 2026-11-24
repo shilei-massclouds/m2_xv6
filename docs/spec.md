@@ -29,6 +29,8 @@ and exits with status 1.
 ```text
 import %PATH/OBJECT.spec
 
+visibility: CPUSCOPE_CV
+
 guards:
     GuardSmpAtomic(self)
 
@@ -36,6 +38,7 @@ props:
     %FIELD: %TYPE = %VALUE
 
 %OP(%ARG: %TYPE, ...) -> %TYPE:
+    visibility: FULLSCOPE_CV
     guards:
         GuardSpinLock(self)
     requires:
@@ -119,9 +122,21 @@ protection for `self` to the two remote components. `GuardSmpAtomic(self)`
 decrements all four components and pushes target protection for `self` onto all
 four stacks. Its release pops those entries and increments the four components.
 
-Each CV component must be at most zero and include a global protection or a
-target protection for the operation's object anywhere in its stack. A failed
-check aborts execution and reports the affected components.
+Declare an optional `visibility` before `props` to set the default for every
+operation on an object. An operation can override it before its first `requires`.
+When neither declares a visibility, the operation uses `FULLSCOPE_CV`.
+`FULLSCOPE_CV` is `(1, 1, 1, 1)` and `CPUSCOPE_CV` is `(1, 1, 0, 0)`, in
+the same order as `Gv.cv`. Each callee uses its own resolved visibility.
+
+After acquiring guards, `enter` takes the componentwise minimum of the current
+`Gv.cv` and the visibility vector. Each resulting count must be at most zero.
+A component marked `1` must also have a global protection or a target protection
+for the operation's object or one of its `protected_by` targets anywhere in its
+stack. The visibility check leaves `Gv.cv` available to contracts and callees
+with its original counts and protections. A failed check reports the violated
+domains, the environment, visibility, and effective vectors, and the stacks for
+the violated domains.
+
 A successful check prints `OBJECT.OP entering ..` and the current CV, then
 proceeds to `requires`. After the `actions` and `ensures` succeed, the operation
 releases the guards in reverse order and prints `OBJECT.OP exited!`.

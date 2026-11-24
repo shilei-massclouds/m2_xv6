@@ -24,6 +24,10 @@ GUARDS = {
     "GuardSpinLock": "guardSpinLock",
     "GuardSmpAtomic": "guardSmpAtomic",
 }
+VISIBILITIES = {
+    "FULLSCOPE_CV": "fullScopeCV",
+    "CPUSCOPE_CV": "cpuScopeCV",
+}
 SYNC_PRIMITIVES = {
     "LocalIrq.enable": "localIrqEnable",
     "LocalIrq.disable": "localIrqDisable",
@@ -71,6 +75,7 @@ class Operation:
     name: str
     arguments: dict[str, str]
     result: str
+    visibility: str | None
     guards: list[Line]
     protected_by: list[Line]
     branches: list[Branch]
@@ -87,6 +92,7 @@ class Field:
 class ObjectSpec:
     source: Path
     imports: dict[str, Path]
+    visibility: str | None
     guards: list[Line]
     fields: dict[str, Field]
     operations: dict[str, Operation]
@@ -191,9 +197,38 @@ def parse_spec(source):
             index += 1
         return lines[start:index]
 
-    object_guards = (
-        section("guards:", 0) if lines and lines[0].text == "guards:" else []
-    )
+    def metadata(indentation, headings):
+        visibility = None
+        sections = {}
+        while index < len(lines) and lines[index].indent == indentation:
+            line = lines[index]
+            heading, separator, _ = line.text.partition(":")
+            if not separator:
+                break
+            if heading == "visibility":
+                if visibility is not None:
+                    raise ValueError(f"{source}:{line.number}: duplicate visibility:")
+                expected = " or ".join(VISIBILITIES)
+                match, _ = take(
+                    indentation,
+                    re.compile(r"visibility:\s*([A-Z][A-Z0-9_]*)"),
+                    f"visibility: {expected}",
+                )
+                visibility = match[1]
+                if visibility not in VISIBILITIES:
+                    raise ValueError(
+                        f"{source}:{line.number}: unknown visibility {visibility}"
+                        f"; expected {expected}"
+                    )
+            elif heading in headings:
+                if heading in sections:
+                    raise ValueError(f"{source}:{line.number}: duplicate {heading}:")
+                sections[heading] = section(f"{heading}:", indentation)
+            else:
+                break
+        return visibility, sections
+
+    object_visibility, object_sections = metadata(0, {"guards"})
     take(0, re.compile("props:"), "props:")
     fields = {}
     while index < len(lines) and lines[index].indent == 4:
@@ -228,14 +263,9 @@ def parse_spec(source):
                 )
             arguments[argument] = type_name
 
-        sections = {}
-        while index < len(lines) and lines[index].text in {"guards:", "protected_by:"}:
-            heading = lines[index].text
-            if heading in sections:
-                raise ValueError(f"{source}:{lines[index].number}: duplicate {heading}")
-            sections[heading] = section(heading)
-        guards = sections.get("guards:", [])
-        protected_by = sections.get("protected_by:", [])
+        visibility, sections = metadata(4, {"guards", "protected_by"})
+        guards = sections.get("guards", [])
+        protected_by = sections.get("protected_by", [])
         for line in protected_by:
             if not re.fullmatch(IDENTIFIER, line.text):
                 raise ValueError(
@@ -250,11 +280,18 @@ def parse_spec(source):
                 Branch(section("requires:"), section("actions:"), section("ensures:"))
             )
         operations[name] = Operation(
-            name, arguments, result, guards, protected_by, branches
+            name, arguments, result, visibility, guards, protected_by, branches
         )
     if not operations:
         raise ValueError(f"{source}: expected at least one operation")
-    return ObjectSpec(source, imports, object_guards, fields, operations)
+    return ObjectSpec(
+        source,
+        imports,
+        object_visibility,
+        object_sections.get("guards", []),
+        fields,
+        operations,
+    )
 
 
 def render_operation(spec, operation, state_imports, qualified_imports, objects):
@@ -263,6 +300,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     object_name = source.stem
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
+    visibility = operation.visibility or spec.visibility or "FULLSCOPE_CV"
+    qualified_imports.add("Runtime.Contention")
     guards = []
     for line in [*spec.guards, *operation.guards]:
         call = GUARD_CALL.fullmatch(line.text)
@@ -502,6 +541,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             binding=" ".join([name, *arguments.values()]),
             object_name=object_name,
             operation_name=operation.name,
+            visibility=f"Runtime.Contention.{VISIBILITIES[visibility]}",
             guards=", ".join(guards),
             protected_by=", ".join(
                 haskell_string(line.text) for line in operation.protected_by
