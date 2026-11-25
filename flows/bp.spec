@@ -1,6 +1,6 @@
 import ../kernel/io.spec
 import ../kernel/smp_started.spec
-import ../kernel/proc_flow.spec
+import proc_flow.spec
 import ../kernel/run_q.spec
 
 visibility: CPUSCOPE_CV

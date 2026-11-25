@@ -1,4 +1,4 @@
-import proc_flow.spec
+import ../flows/proc_flow.spec
 
 props:
     queue: [ProcFlow] = []

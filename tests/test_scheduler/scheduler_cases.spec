@@ -1,5 +1,5 @@
 import ../../flows/bp.spec
-import ../../kernel/proc_flow.spec
+import ../../flows/proc_flow.spec
 import ../../kernel/run_q.spec
 
 props:

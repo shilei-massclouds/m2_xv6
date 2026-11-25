@@ -41,7 +41,19 @@ $(PROGRAM_BINARIES): $(BIN_DIR)/%: $(ENTRY_DIR)/%.hs $(MAIN_MODULES) $(FRAMEWORK
 endif
 
 run: all
-	@set -e; for program in $(PROGRAM_BINARIES); do "$$program"; done
+	@separator=; \
+	for program in $(PROGRAM_BINARIES); do \
+	    program_name=$${program##*/}; \
+	    printf '%b[ RUN  ] %s\n' "$$separator" "$$program_name"; \
+	    if "$$program"; then \
+	        printf '[ OK   ] %s\n' "$$program_name"; \
+	    else \
+	        status=$$?; \
+	        printf '[ FAIL ] %s (exit %s)\n' "$$program_name" "$$status" >&2; \
+	        exit "$$status"; \
+	    fi; \
+	    separator='\n'; \
+	done
 
 test-suite: all
 	@for program in $(PROGRAM_BINARIES); do \
