@@ -600,10 +600,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     first = operation.branches[0]
     direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
     reads_before = False
+    fallback_guard = "otherwise"
     for index, branch in enumerate(operation.branches):
         bindings = arguments.copy()
         pattern_branch = any(MATCH_CONDITION.fullmatch(line.text) for line in branch.requires)
         if pattern_branch:
+            qualified_imports.add("GHC.Exts")
+            fallback_guard = "otherwise, GHC.Exts.considerAccessible"
             guard, reads = branch_guards(branch.requires)
             requires_definition = ""
         else:
@@ -667,6 +670,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             initial_state="    before <- get\n" if reads_before else "",
             branches="\n\n        ".join(branches),
             dispatch="\n".join(dispatch),
+            fallback_guard=fallback_guard,
             label=label,
         )
 

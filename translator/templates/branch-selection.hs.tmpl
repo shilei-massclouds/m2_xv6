@@ -1,4 +1,4 @@
 ${initial_state}    let $branches
     if
 $dispatch
-        | otherwise -> error "$label: no matching requires"
+        | $fallback_guard -> error "$label: no matching requires"
