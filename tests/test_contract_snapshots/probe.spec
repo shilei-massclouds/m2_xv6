@@ -4,11 +4,14 @@ props:
 
 check(expected_before: Bool, expected_after: Bool) -> ():
     requires:
-        flag.started == expected_before
+        let was_started = flag.started
+        was_started == expected_before
     actions:
         flag.start()
     ensures:
-        flag.started == expected_after
+        let now_started = flag.started
+        was_started == expected_before
+        now_started == expected_after
 
 verify_started() -> Bool:
     requires:

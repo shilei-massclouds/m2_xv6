@@ -7,7 +7,7 @@ props:
 empty_queue() -> ():
     requires:
     actions:
-        next = run_q.pick()
+        let next = run_q.pick()
         bp.switch_to(next)
     ensures:
         next == Nothing
@@ -20,3 +20,4 @@ after_boot() -> ():
         bp.start()
         bp.sched_loop()
     ensures:
+        bp.state == FlowState.WFI

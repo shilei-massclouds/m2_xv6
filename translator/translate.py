@@ -16,7 +16,9 @@ FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
 IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
-LOCAL_BINDING = re.compile(rf"({IDENTIFIER})\s*=(?!=)\s*(.+)")
+BINDING = rf"({IDENTIFIER})\s*=(?!=)\s*(.+)"
+LOCAL_BINDING = re.compile(rf"let\s+{BINDING}")
+ACTION_BINDING = re.compile(rf"(?:let\s+)?{BINDING}")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
 FLOW = re.compile(rf"{METHOD_NAME}:\s*{METHOD_NAME}")
@@ -46,7 +48,7 @@ SYNC_PRIMITIVES = {
 STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
-VALUE_NAMES = {"show", "length", "True", "False", "Nothing", "Just"}
+VALUE_NAMES = {"show", "length", "last", "True", "False", "Nothing", "Just"}
 BINDING_KEYWORDS = {
     "case", "class", "data", "default", "deriving", "do", "else", "if", "import",
     "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype",
@@ -57,7 +59,7 @@ TOKEN = re.compile(
     rf"|(?P<enum>{TYPE_NAME})\.(?P<variant>{TYPE_NAME})"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
-    r"|==|/=|<=|>=|&&|\|\||[-+*/<>(),\[\]]|\s+"
+    r"|==|/=|<=|>=|&&|\|\||\+\+|[-+*/<>(),\[\]]|\s+"
 )
 
 TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
@@ -496,47 +498,56 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             pieces.append(text)
         return "".join(pieces), reads_state
 
+    def contract_expression(line, value, snapshot):
+        return expression(line, value, f"({object_field} {snapshot})", snapshot=snapshot)
+
+    def contract_condition(line, snapshot):
+        if re.match(r"CV\b", line.text):
+            comparison = CV_CONDITION.fullmatch(line.text)
+            if not comparison:
+                raise ValueError(f"{source}:{line.number}: expected CV == (a, b, c, d)")
+            qualified_imports.update(("Gv", "Runtime.Contention"))
+            expected = ", ".join(comparison.groups())
+            return f"Runtime.Contention.cvLevels (Gv.cv {snapshot}) == ({expected})", True
+        return contract_expression(line, line.text, snapshot)
+
+    def contract_binding(line, local, snapshot):
+        name, value = local.groups()
+        rendered, reads = contract_expression(line, value, snapshot)
+        return f"let {bind(line, name)} = {rendered}", reads
+
     def conditions(lines, snapshot):
         expressions = []
+        declarations = []
         reads_state = False
         for line in lines:
-            if re.match(r"CV\b", line.text):
-                comparison = CV_CONDITION.fullmatch(line.text)
-                if not comparison:
-                    raise ValueError(
-                        f"{source}:{line.number}: expected CV == (a, b, c, d)"
-                    )
-                qualified_imports.update(("Gv", "Runtime.Contention"))
-                expected = ", ".join(comparison.groups())
-                value = (
-                    f"Runtime.Contention.cvLevels (Gv.cv {snapshot}) == ({expected})"
-                )
-                reads_state = True
+            local = LOCAL_BINDING.fullmatch(line.text)
+            if local:
+                declaration, reads = contract_binding(line, local, snapshot)
+                declarations.append(declaration)
             else:
-                value, reads = expression(
-                    line, line.text, f"({object_field} {snapshot})", snapshot=snapshot
-                )
-                reads_state |= reads
-            expressions.append(value)
+                value, reads = contract_condition(line, snapshot)
+                expressions.append(value)
+            reads_state |= reads
         if reads_state:
             state_imports.add("get")
         if len(expressions) <= 1:
             condition = next(iter(expressions), "True")
         else:
             condition = " && ".join(f"({value})" for value in expressions)
-        return condition, reads_state
+        return condition, declarations, reads_state
 
     def branch_guards(lines):
         guards = []
         reads_state = False
         for line in lines:
+            local = LOCAL_BINDING.fullmatch(line.text)
             match = MATCH_CONDITION.fullmatch(line.text)
-            if not match:
-                condition, reads = conditions([line], "before")
-                guards.append(f"({condition})")
-            else:
+            if local:
+                guard, reads = contract_binding(line, local, "before")
+            elif match:
                 value, pattern = (part.strip() for part in match.groups())
-                value, reads = expression(line, value, f"({object_field} before)", snapshot="before")
+                value, reads = contract_expression(line, value, "before")
                 cons = CONS_PATTERN.fullmatch(pattern)
                 just = JUST_PATTERN.fullmatch(pattern)
                 if cons:
@@ -546,7 +557,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                     pattern = f"Just {bind(line, just[1])}"
                 elif pattern not in {"[]", "Nothing"}:
                     raise ValueError(f"{source}:{line.number}: unsupported match pattern {pattern}")
-                guards.append(f"{pattern} <- {value}")
+                guard = f"{pattern} <- {value}"
+            else:
+                condition, reads = contract_condition(line, "before")
+                guard = f"({condition})"
+            guards.append(guard)
             reads_state |= reads
         if reads_state:
             state_imports.add("get")
@@ -621,14 +636,17 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     fallback_guard = "otherwise"
     for index, branch in enumerate(operation.branches):
         bindings = arguments.copy()
-        pattern_branch = any(MATCH_CONDITION.fullmatch(line.text) for line in branch.requires)
-        if pattern_branch:
+        guard_bindings = any(
+            LOCAL_BINDING.fullmatch(line.text) or MATCH_CONDITION.fullmatch(line.text)
+            for line in branch.requires
+        )
+        if guard_bindings:
             qualified_imports.add("GHC.Exts")
             fallback_guard = "otherwise, GHC.Exts.considerAccessible"
             guard, reads = branch_guards(branch.requires)
             requires_definition = ""
         else:
-            requires, reads = conditions(branch.requires, "before")
+            requires, _, reads = conditions(branch.requires, "before")
             guard = f"requires{index}"
             requires_definition = f"requires{index} = {requires}\n        "
         reads_before |= reads
@@ -640,19 +658,19 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             raise ValueError(f"{source}: {label} branch {index} needs an action")
         actions = []
         for line in branch.actions[:-1]:
-            local = LOCAL_BINDING.fullmatch(line.text)
+            local = ACTION_BINDING.fullmatch(line.text)
             if local:
                 value = render_action(Line(line.number, line.indent, local[2]))
                 actions.append(f"{bind(line, local[1])} <- {value}")
             else:
                 actions.append(f"_ <- {render_action(line)}")
         last = branch.actions[-1]
-        if LOCAL_BINDING.fullmatch(last.text):
+        if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
         last_action = render_action(last)
         ensures_definition = ""
         if branch.ensures:
-            ensures, reads_after = conditions(branch.ensures, "after")
+            ensures, declarations, reads_after = conditions(branch.ensures, "after")
             actions.append(f"result <- {last_action}")
             condition = f"ensures{index}" + "".join(
                 f" {bindings[name]}" for name in bindings if name not in arguments
@@ -660,6 +678,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             if reads_after:
                 condition += " after"
                 actions.append("after <- get")
+            actions.extend(declarations)
             ensures_definition = f"{condition} = {ensures}\n        "
             actions.append(
                 load_template("ensures", fragment=True).substitute(

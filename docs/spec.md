@@ -104,18 +104,25 @@ An assignment `self.FIELD = EXPRESSION` yields the new field value. A call
 `OBJECT.OP(ARGUMENT, ...)` yields the callee's result, for example `obj0.op0(0)`.
 A value expression yields its value. Use `()` for a unit result.
 Use `Nothing` and `Just(value)` for optional values. A local binding such as
-`next = run_q.pick()` saves the result for later actions and postconditions in
+`let next = run_q.pick()` saves the result for later actions and postconditions in
 the same branch. Place a result-producing action after the local binding. Use
 `self.operation(...)` to call another method of the current object.
 
-Expressions can use `self.FIELD`, the operation's arguments, literals, and
-`show(expression)`. The supported operators are `+`, `-`, `*`, `/`,
-`==`, `/=`, `<`, `<=`, `>`, `>=`, `&&`, and `||`. Use parentheses for grouping.
+Expressions can use `self.FIELD`, the operation's arguments, literals, and the
+functions `show`, `length`, and `last`. Use `last` with a nonempty list. The
+supported operators are `+`, `-`, `*`, `/`, `++`, `==`, `/=`, `<`, `<=`, `>`,
+`>=`, `&&`, and `||`. Use parentheses for grouping.
 
 `requires` and `ensures` can read `OBJECT.FIELD` from a directly imported
 object. All conditions in a phase read the same `Gv` snapshot. `requires`
 reads it after guard acquisition and before the actions. `ensures` reads it
 after the actions and before guard release.
+
+Use `let name = EXPRESSION` in either condition section to name a value from
+that section's snapshot. The name is visible from its declaration through the
+end of the branch. Only Boolean conditions participate in the conjunction.
+Each branch has its own scope. Defining a name twice in the same branch,
+including an operation argument or a pattern variable, is a translation error.
 
 In `requires` and `ensures`, a separate condition line can compare the four
 contention counts against a tuple of integer literals, as in

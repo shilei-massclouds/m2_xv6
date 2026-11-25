@@ -1,5 +1,8 @@
 import ../flows/proc_flow.spec
 
+guards:
+    GuardSpinLock(self)
+
 props:
     queue: [ProcFlow] = []
 
@@ -18,3 +21,12 @@ pick() -> Maybe<ProcFlow>:
         Just(x)
     ensures:
         self.queue == xs
+
+put(proc: ProcFlow) -> ():
+    requires:
+        let old_queue = self.queue
+    actions:
+        self.queue = self.queue ++ [proc]
+        ()
+    ensures:
+        self.queue == old_queue ++ [proc]

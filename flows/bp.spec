@@ -39,7 +39,7 @@ sched_loop() -> ():
         self.state == FlowState.Running
         self.inited == True
     actions:
-        next = run_q.pick()
+        let next = run_q.pick()
         self.switch_to(next)
     ensures:
         self.state == FlowState.WFI || self.state == FlowState.Running || self.state == FlowState.Switched
