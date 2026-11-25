@@ -4,6 +4,7 @@
 ENTRY_SPEC ?= main.spec
 BUILD_DIR ?= build
 TRANSLATOR := translator/translate.py
+TRANSLATOR_SOURCES := $(wildcard translator/*.py)
 TEMPLATE_DIR := translator/templates
 TEMPLATES := $(wildcard $(TEMPLATE_DIR)/*.hs.tmpl)
 MAIN_DIR := $(BUILD_DIR)/main
@@ -22,12 +23,12 @@ PROGRAM_BINARIES := $(addprefix $(BIN_DIR)/,$(PROGRAMS))
 
 all: $(PROGRAM_BINARIES)
 
-$(BUILD_DIR)/specs.mk: $(ENTRY_SPEC) $(IMPORTED_SPECS) $(TRANSLATOR) Makefile
+$(BUILD_DIR)/specs.mk: $(ENTRY_SPEC) $(IMPORTED_SPECS) $(TRANSLATOR_SOURCES) Makefile
 	@mkdir -p $(@D)
-	@python3 $(TRANSLATOR) --make-deps $< $@
+	@python3 -B $(TRANSLATOR) --make-deps $< $@
 
 $(MAIN_MODULES) $(ENTRY_MODULES) &: $(BUILD_DIR)/specs.mk $(TEMPLATE_DIR) $(TEMPLATES)
-	@python3 $(TRANSLATOR) --project $(ENTRY_SPEC) $(MAIN_DIR)
+	@python3 -B $(TRANSLATOR) --project $(ENTRY_SPEC) $(MAIN_DIR)
 
 $(FRAMEWORK_MODULES): $(FRAMEWORK_DIR)/%.hs: $(TEMPLATE_DIR)/runtime/%.hs.tmpl
 	@mkdir -p $(@D)

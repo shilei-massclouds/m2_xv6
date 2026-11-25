@@ -1,0 +1,344 @@
+"""Parse object specifications and resolve their imports."""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+IDENTIFIER = r"[a-z_][A-Za-z0-9_]*"
+TYPE_NAME = r"[A-Z][A-Za-z0-9_]*"
+ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*({TYPE_NAME}(?:\s*\|\s*{TYPE_NAME})*)")
+DECLARATION = re.compile(rf"({IDENTIFIER}):\s*(.+)")
+FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
+IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
+OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
+METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
+OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
+VISIBILITIES = {
+    "FULLSCOPE_CV": "fullScopeCV",
+    "CPUSCOPE_CV": "cpuScopeCV",
+}
+STRING = r'"(?:\\.|[^"\\])*"'
+QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
+ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
+VALUE_NAMES = {"show", "length", "last", "True", "False", "Nothing", "Just"}
+BINDING_KEYWORDS = {
+    "case", "class", "data", "default", "deriving", "do", "else", "if", "import",
+    "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype",
+    "of", "then", "type", "where", "self", "match", "_",
+}
+TOKEN = re.compile(
+    QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
+    rf"|(?P<enum>{TYPE_NAME})\.(?P<variant>{TYPE_NAME})"
+    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+    r"|==|/=|<=|>=|&&|\|\||\+\+|[-+*/<>(),\[\]]|\s+"
+)
+
+
+@dataclass(frozen=True)
+class SpecType:
+    name: str
+    element: "SpecType | None" = None
+
+    def render(self, resolve):
+        if self.element is None:
+            return resolve(self.name)
+        value = self.element.render(resolve)
+        return f"[{value}]" if self.name == "[]" else f"(Maybe {value})"
+
+
+@dataclass
+class Line:
+    number: int
+    indent: int
+    text: str
+
+
+@dataclass
+class Branch:
+    requires: list[Line]
+    actions: list[Line]
+    ensures: list[Line]
+
+
+@dataclass
+class Operation:
+    name: str
+    arguments: dict[str, SpecType]
+    result: SpecType
+    visibility: str | None
+    guards: list[Line]
+    protected_by: list[Line]
+    branches: list[Branch]
+
+
+@dataclass
+class Field:
+    kind: SpecType
+    default: str | None
+    number: int
+
+
+@dataclass
+class ObjectSpec:
+    source: Path
+    imports: dict[str, Path]
+    visibility: str | None
+    guards: list[Line]
+    enums: dict[str, list[str]]
+    fields: dict[str, Field]
+    operations: dict[str, Operation]
+
+
+def parse_type(source, number, text):
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        return SpecType("[]", parse_type(source, number, text[1:-1]))
+    maybe = re.fullmatch(r"Maybe\s*<(.+)>", text)
+    if maybe:
+        return SpecType("Maybe", parse_type(source, number, maybe[1]))
+    if text == "()" or re.fullmatch(TYPE_NAME, text) and text != "Maybe":
+        return SpecType(text)
+    raise ValueError(f"{source}:{number}: invalid type {text!r}")
+
+
+def module_name(source):
+    if not re.fullmatch(r"[a-z][A-Za-z0-9_]*", source.stem):
+        raise ValueError(f"{source}: expected a lowercase object name")
+    if source.stem in {
+        "cv",
+        "gv",
+        "main",
+        "initialGv",
+        "operation_hooks",
+        "operationHooks",
+    }:
+        raise ValueError(f"{source}: reserved object name {source.stem}")
+    name = "".join(part[0].upper() + part[1:] for part in source.stem.split("_") if part)
+    if name in {"Gv", "Main", "OperationHooks"}:
+        raise ValueError(f"{source}: reserved generated name {name}")
+    return name
+
+
+def read_spec(source):
+    lines = [
+        Line(number, len(raw) - len(raw.lstrip(" ")), raw.strip())
+        for number, raw in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
+        if raw.strip() and not raw.lstrip().startswith("#")
+    ]
+    imports = {}
+    for index, line in enumerate(lines):
+        if line.text.split()[0] != "import":
+            return imports, lines[index:]
+        declaration = IMPORT.fullmatch(line.text)
+        if line.indent or not declaration:
+            raise ValueError(
+                f"{source}:{line.number}: expected import path/to/object.spec"
+            )
+        target = (source.parent / declaration[1]).resolve()
+        if not target.is_file():
+            raise ValueError(f"{source}:{line.number}: missing import {declaration[1]}")
+        module_name(target)
+        if imports.setdefault(target.stem, target) != target:
+            raise ValueError(
+                f"{source}:{line.number}: conflicting imports named {target.stem}"
+            )
+    return imports, []
+
+
+def expression_tokens(source, number, value):
+    offset = 0
+    while offset < len(value):
+        token = TOKEN.match(value, offset)
+        if not token or value.startswith("--", offset):
+            raise ValueError(
+                f"{source}:{number}: unsupported expression near {value[offset:]!r}"
+            )
+        yield token
+        offset = token.end()
+
+
+def call_arguments(source, number, parameters):
+    args = []
+    if parameters.strip():
+        start = 0
+        brackets = []
+        for separator in ARGUMENT_SEPARATORS.finditer(parameters):
+            mark = separator[1]
+            if mark in {"(", "["}:
+                brackets.append(")" if mark == "(" else "]")
+            elif mark in {")", "]"}:
+                if not brackets or brackets.pop() != mark:
+                    raise ValueError(f"{source}:{number}: unbalanced call arguments")
+            elif mark == "," and not brackets:
+                args.append(parameters[start : separator.start()].strip())
+                start = separator.end()
+        if brackets:
+            raise ValueError(f"{source}:{number}: unbalanced call arguments")
+        args.append(parameters[start:].strip())
+        if not all(args):
+            raise ValueError(f"{source}:{number}: empty object call argument")
+    return args
+
+
+def parse_spec(source):
+    imports, lines = read_spec(source)
+    index = 0
+
+    def take(indent, pattern, expected):
+        nonlocal index
+        if index == len(lines):
+            raise ValueError(f"{source}: expected {expected} at end of file")
+        line = lines[index]
+        match = pattern.fullmatch(line.text)
+        if line.indent != indent or not match:
+            raise ValueError(f"{source}:{line.number}: expected {expected}")
+        index += 1
+        return match, line.number
+
+    def section(header, indentation=4):
+        nonlocal index
+        take(indentation, re.compile(header), header)
+        start = index
+        while index < len(lines) and lines[index].indent == indentation + 4:
+            index += 1
+        return lines[start:index]
+
+    def metadata(indentation, headings):
+        visibility = None
+        sections = {}
+        while index < len(lines) and lines[index].indent == indentation:
+            line = lines[index]
+            heading, separator, _ = line.text.partition(":")
+            if not separator:
+                break
+            if heading == "visibility":
+                if visibility is not None:
+                    raise ValueError(f"{source}:{line.number}: duplicate visibility:")
+                expected = " or ".join(VISIBILITIES)
+                match, _ = take(
+                    indentation,
+                    re.compile(r"visibility:\s*([A-Z][A-Z0-9_]*)"),
+                    f"visibility: {expected}",
+                )
+                visibility = match[1]
+                if visibility not in VISIBILITIES:
+                    raise ValueError(
+                        f"{source}:{line.number}: unknown visibility {visibility}"
+                        f"; expected {expected}"
+                    )
+            elif heading in headings:
+                if heading in sections:
+                    raise ValueError(f"{source}:{line.number}: duplicate {heading}:")
+                sections[heading] = section(f"{heading}:", indentation)
+            else:
+                break
+        return visibility, sections
+
+    object_visibility, object_sections = metadata(0, {"guards", "types"})
+    enums = {}
+    for line in object_sections.get("types", []):
+        declaration = ENUM.fullmatch(line.text)
+        if not declaration:
+            raise ValueError(f"{source}:{line.number}: expected enum Type = Variant | Variant")
+        name, variants = declaration.groups()
+        values = [value.strip() for value in variants.split("|")]
+        if name in enums or len(values) != len(set(values)):
+            raise ValueError(f"{source}:{line.number}: duplicate enum or variant in {name}")
+        enums[name] = values
+    take(0, re.compile("props:"), "props:")
+    fields = {}
+    while index < len(lines) and lines[index].indent == 4:
+        field, number = take(
+            4, FIELD_DECLARATION, "a field declaration (name: Type = value)"
+        )
+        name, type_name, default = field.groups()
+        if name in fields:
+            raise ValueError(f"{source}:{number}: duplicate field {name}")
+        fields[name] = Field(parse_type(source, number, type_name), default, number)
+    operations = {}
+    while index < len(lines):
+        header, number = take(
+            0, OPERATION, "an operation signature (op(arg: Type) -> Type:)"
+        )
+        name, parameters, result = header.groups()
+        if name in operations:
+            raise ValueError(f"{source}:{number}: duplicate operation {name}")
+        arguments = {}
+        for parameter in parameters.split(",") if parameters.strip() else []:
+            declaration = DECLARATION.fullmatch(parameter.strip())
+            if not declaration:
+                raise ValueError(
+                    f"{source}:{number}: expected an argument declaration (name: Type)"
+                )
+            argument, type_name = declaration.groups()
+            if argument in arguments or argument in BINDING_KEYWORDS | VALUE_NAMES:
+                raise ValueError(
+                    f"{source}:{number}: invalid or duplicate argument {argument}"
+                )
+            arguments[argument] = parse_type(source, number, type_name)
+
+        visibility, sections = metadata(4, {"guards", "protected_by"})
+        guards = sections.get("guards", [])
+        protected_by = sections.get("protected_by", [])
+        for line in protected_by:
+            if not re.fullmatch(IDENTIFIER, line.text):
+                raise ValueError(
+                    f"{source}:{line.number}: expected an object name in protected_by"
+                )
+
+        branches = [
+            Branch(section("requires:"), section("actions:"), section("ensures:"))
+        ]
+        while index < len(lines) and lines[index].indent == 4:
+            branches.append(
+                Branch(section("requires:"), section("actions:"), section("ensures:"))
+            )
+        operations[name] = Operation(
+            name, arguments, parse_type(source, number, result),
+            visibility, guards, protected_by, branches,
+        )
+    if not operations:
+        raise ValueError(f"{source}: expected at least one operation")
+    return ObjectSpec(
+        source,
+        imports,
+        object_visibility,
+        object_sections.get("guards", []),
+        enums,
+        fields,
+        operations,
+    )
+
+
+def load_objects(imports):
+    objects = {}
+    pending = list(imports.values())
+    while pending:
+        source = pending.pop()
+        existing = objects.get(source.stem)
+        if existing is not None:
+            if existing.source != source:
+                raise ValueError(
+                    f"conflicting object name {source.stem}: {existing.source} and {source}"
+                )
+            continue
+        spec = parse_spec(source)
+        objects[source.stem] = spec
+        pending.extend(spec.imports.values())
+    for spec in objects.values():
+        for operation in spec.operations.values():
+            for line in operation.protected_by:
+                if line.text not in objects:
+                    raise ValueError(
+                        f"{spec.source}:{line.number}: unknown protected_by object {line.text}"
+                    )
+    return dict(sorted(objects.items()))
+
+
+def visible_specs(spec, objects):
+    return [spec, *(objects[name] for name in spec.imports if name != spec.source.stem)]
+
+
+def visible_enums(specs):
+    return {name: variants for spec in specs for name, variants in spec.enums.items()}
