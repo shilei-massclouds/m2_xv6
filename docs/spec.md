@@ -71,8 +71,9 @@ Each operation takes zero or more typed arguments and has one return type.
 Use a Haskell type name, `()`, a list `[T]`, or an optional value `Maybe<T>`
 for each declared type. The optional `types` section before `props` declares
 enumerations. Refer to their values as `FlowState.Running`, and use a direct
-import to refer to a type declared in another specification. A file stem such
-as `proc_flow` gives the object name `proc_flow` and the record type `ProcFlow`.
+import to refer to a type declared in another specification. The file stem
+`proc` gives the object name `proc` and the record type `Proc`. A stem with
+underscores such as `run_q` gives the record type `RunQ`.
 Each object field needs a constant default for entry generation. For example,
 `name: String = "initial"` and `value: Int = 0` initialize a string and an integer.
 

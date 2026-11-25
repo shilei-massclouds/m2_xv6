@@ -1,12 +1,12 @@
-import ../flows/proc_flow.spec
+import ../flows/proc.spec
 
 guards:
     GuardSpinLock(self)
 
 props:
-    queue: [ProcFlow] = []
+    queue: [Proc] = []
 
-pick() -> Maybe<ProcFlow>:
+pick() -> Maybe<Proc>:
     requires:
         match(self.queue, [])
     actions:
@@ -22,7 +22,7 @@ pick() -> Maybe<ProcFlow>:
     ensures:
         self.queue == xs
 
-put(proc: ProcFlow) -> ():
+put(proc: Proc) -> ():
     requires:
         let old_queue = self.queue
     actions:

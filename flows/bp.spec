@@ -1,6 +1,6 @@
 import ../kernel/io.spec
 import ../kernel/smp_started.spec
-import proc_flow.spec
+import proc.spec
 import ../kernel/run_q.spec
 
 visibility: CPUSCOPE_CV
@@ -44,7 +44,7 @@ sched_loop() -> ():
     ensures:
         self.state == FlowState.WFI || self.state == FlowState.Running || self.state == FlowState.Switched
 
-switch_to(next: Maybe<ProcFlow>) -> ():
+switch_to(next: Maybe<Proc>) -> ():
     requires:
         match(next, Nothing)
         self.state == FlowState.Running
