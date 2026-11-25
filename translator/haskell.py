@@ -8,9 +8,10 @@ from string import Template
 from textwrap import indent
 
 from .spec import (
-    BINDING_KEYWORDS,
     IDENTIFIER,
+    LIST_FUNCTIONS,
     OBJECT_CALL,
+    RESERVED_BINDINGS,
     VALUE_NAMES,
     VISIBILITIES,
     Line,
@@ -18,12 +19,11 @@ from .spec import (
     expression_tokens,
     load_objects,
     module_name,
-    parse_spec,
     visible_enums,
     visible_specs,
 )
 
-ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
+ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})(?:\[(.+)\])?\s*=(?!=)\s*(.+)")
 BINDING = rf"({IDENTIFIER})\s*=(?!=)\s*(.+)"
 LOCAL_BINDING = re.compile(rf"let\s+{BINDING}")
 ACTION_BINDING = re.compile(rf"(?:let\s+)?{BINDING}")
@@ -110,6 +110,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     enums = visible_enums(scope)
     own_module = module_name(source)
     imported_types = {module_name(item.source) for item in scope} | enums.keys()
+    imported_types.update(alias for item in scope for alias in item.aliases)
+    dynamic_types = {
+        module_name(item.source): item for item in scope if item.instance == "dynamic"
+    }
 
     local_names = {
         "gv",
@@ -143,51 +147,131 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         return type_name
 
     def bind(line, name):
-        if name in bindings or name in BINDING_KEYWORDS | VALUE_NAMES:
+        if name in bindings or name in RESERVED_BINDINGS:
             raise ValueError(f"{source}:{line.number}: invalid or duplicate binding {name}")
         bindings[name] = f"{name}'" if name in local_names else name
         return bindings[name]
 
     def expression(line, value, self_state, *, snapshot=None):
+        def fail(message):
+            raise ValueError(f"{source}:{line.number}: {message}")
+
+        tokens = list(expression_tokens(source, line.number, value))
         pieces = []
         reads_state = False
-        for token in expression_tokens(source, line.number, value):
+        position = 0
+
+        def has_postfix(opener):
+            return position < len(tokens) and tokens[position][0] == opener
+
+        def take_postfix(opener, closer):
+            nonlocal position
+            start = tokens[position].end()
+            depth = 1
+            position += 1
+            while position < len(tokens):
+                part = tokens[position]
+                position += 1
+                if part[0] == opener:
+                    depth += 1
+                elif part[0] == closer:
+                    depth -= 1
+                    if depth == 0:
+                        return value[start:part.start()]
+            fail(f"unclosed {opener} in expression")
+
+        def argument_code():
+            nonlocal reads_state
+            parameters = take_postfix("(", ")")
+            args = call_arguments(source, line.number, parameters)
+            rendered = []
+            for arg in args:
+                code, reads = expression(line, arg, self_state, snapshot=snapshot)
+                reads_state |= reads
+                rendered.append(f"({code})")
+            return rendered
+
+        while position < len(tokens):
+            token = tokens[position]
+            position += 1
             text = token[0]
             field = token["field"]
             identifier = token["name"]
             if field:
                 target = token["object"]
-                if target == "self":
-                    if field not in fields:
-                        raise ValueError(
-                            f"{source}:{line.number}: unknown field {field}"
-                        )
-                    text = f"(Gv.{object_name}_{field} {self_state})"
+                is_call = has_postfix("(")
+                if target in bindings and not is_call:
+                    owners = [item.source.stem for item in dynamic_types.values() if field in item.fields]
+                    if len(owners) != 1:
+                        fail(f"{text} needs a field of an unambiguous imported dynamic type")
+                    text = f"(Gv.{owners[0]}_{field} {bindings[target]})"
                 else:
-                    if snapshot is None:
-                        raise ValueError(
-                            f"{source}:{line.number}: {text} is only allowed in requires or ensures"
-                        )
-                    target_source = spec.imports.get(target)
-                    if target_source is None:
-                        raise ValueError(
-                            f"{source}:{line.number}: object {target} needs a direct import"
-                        )
-                    target_spec = (
-                        objects[target]
-                        if objects is not None
-                        else parse_spec(target_source)
-                    )
-                    if field not in target_spec.fields:
-                        raise ValueError(
-                            f"{source}:{line.number}: unknown field {text}"
-                        )
-                    text = f"(Gv.{target}_{field} (Gv.{target} {snapshot}))"
-                reads_state = True
+                    if target == "self":
+                        target, target_spec = object_name, spec
+                    else:
+                        if target not in spec.imports:
+                            fail(f"object {target} needs a direct import")
+                        target_spec = objects[target]
+                    if target_spec.instance != "singleton":
+                        fail(f"{target} has no singleton instance")
+                    if is_call:
+                        query = target_spec.operations.get(field)
+                        if snapshot is None or query is None or not query.query:
+                            fail(f"{text} is not a snapshot query in this expression")
+                        args = argument_code()
+                        if len(args) != len(query.arguments):
+                            fail(f"{text} expects {len(query.arguments)} arguments")
+                        target_module = module_name(target_spec.source)
+                        qualified_imports.add(target_module)
+                        call = f"{target_module}.{target}_{field}'snapshot"
+                        text = "(" + " ".join([call, *args, snapshot]) + ")"
+                    else:
+                        if field not in target_spec.fields:
+                            fail(f"unknown field {text}")
+                        if token["object"] == "self":
+                            owner = self_state
+                        elif snapshot is not None:
+                            owner = f"(Gv.{target} {snapshot})"
+                        else:
+                            fail(f"{text} is only allowed in a snapshot expression")
+                        text = f"(Gv.{target}_{field} {owner})"
+                    reads_state = True
                 qualified_imports.add("Gv")
+                if has_postfix("["):
+                    index = take_postfix("[", "]").strip()
+                    if not index:
+                        fail("expected a slot index")
+                    code, reads = expression(line, index, self_state, snapshot=snapshot)
+                    text = f"({text} !! ({code}))"
+                    reads_state |= reads
             elif token["enum"]:
                 qualified_imports.add("Gv")
                 text = f"Gv.{enum_constructor(source, line.number, token, enums)}"
+            elif identifier in dynamic_types:
+                qualified_imports.add("Gv")
+                text = f"Gv.{identifier}"
+                if has_postfix("("):
+                    args = argument_code()
+                    constructor = dynamic_types[identifier]
+                    if not args and constructor.fields:
+                        if any(field.default is None for field in constructor.fields.values()):
+                            fail(f"{identifier}() needs defaults for all fields")
+                        text = f"Gv.default{identifier}"
+                    elif len(args) != len(constructor.fields):
+                        fail(f"{identifier} expects {len(constructor.fields)} fields")
+                    elif args:
+                        text = "(" + " ".join([text, *args]) + ")"
+            elif identifier in LIST_FUNCTIONS:
+                text = LIST_FUNCTIONS[identifier]
+                if "." in text:
+                    qualified_imports.add(text.rsplit(".", 1)[0])
+                if identifier == "elemIndex":
+                    if not has_postfix("("):
+                        fail("expected elemIndex(value, list)")
+                    args = argument_code()
+                    if len(args) != 2:
+                        fail("elemIndex expects two arguments")
+                    text = "(" + " ".join([text, *args]) + ")"
             elif identifier in bindings:
                 text = bindings[identifier]
             elif identifier and identifier not in VALUE_NAMES:
@@ -267,15 +351,22 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     def render_action(line):
         assignment = ASSIGNMENT.fullmatch(line.text)
         if assignment:
-            field, value = assignment.groups()
+            field, index, value = assignment.groups()
             if field not in fields:
                 raise ValueError(f"{source}:{line.number}: unknown field {field}")
             rendered, _ = expression(line, value, "self")
             state_imports.add("state")
             qualified_imports.add("Gv")
+            selector = f"Gv.{source.stem}_{field}"
+            field_value = "updated"
+            if index is not None:
+                position, _ = expression(line, index.strip(), "self")
+                qualified_imports.add("Runtime.List")
+                field_value = f"Runtime.List.replaceAt ({position}) updated ({selector} self)"
             return load_template("assignment", fragment=True).substitute(
                 object_field=object_field,
-                field=f"Gv.{source.stem}_{field}",
+                field=selector,
+                field_value=field_value,
                 expression=rendered,
             )
 
@@ -304,6 +395,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 raise ValueError(
                     f"{source}:{line.number}: object {target} needs a direct import"
                 )
+            if objects[target].instance != "singleton":
+                raise ValueError(f"{source}:{line.number}: {target} has no singleton instance")
             target_module = module_name(target_source)
             qualified_imports.add(target_module)
             args = call_arguments(source, line.number, parameters)
@@ -331,6 +424,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
     reads_before = False
     fallback_guard = "otherwise"
+    query_name = f"{name}'snapshot"
+    query_code = ""
     for index, branch in enumerate(operation.branches):
         bindings = arguments.copy()
         guard_bindings = any(
@@ -342,6 +437,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             fallback_guard = "otherwise, GHC.Exts.considerAccessible"
             guard, reads = branch_guards(branch.requires)
             requires_definition = ""
+        elif operation.query:
+            requires, _, reads = conditions(branch.requires, "before")
+            guard = f"({requires})"
         else:
             requires, _, reads = conditions(branch.requires, "before")
             guard = f"requires{index}"
@@ -353,6 +451,21 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
 
         if not branch.actions:
             raise ValueError(f"{source}: {label} branch {index} needs an action")
+        if operation.query:
+            line = branch.actions[0]
+            if len(branch.actions) != 1 or ACTION_BINDING.fullmatch(line.text):
+                raise ValueError(f"{source}:{line.number}: a query branch needs one value expression")
+            value, _ = contract_expression(line, line.text, "before")
+            if branch.ensures:
+                condition, declarations, _ = conditions(branch.ensures, "before")
+                message = haskell_string(f"{label}: branch {index} ensures failed")
+                value = f"(if {condition} then {value} else error {message})"
+                for declaration in reversed(declarations):
+                    value = f"({declaration} in {value})"
+            dispatch.append(load_template("dispatch", fragment=True).substitute(
+                guard=guard, action=value
+            ))
+            continue
         actions = []
         for line in branch.actions[:-1]:
             local = ACTION_BINDING.fullmatch(line.text)
@@ -399,7 +512,24 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         dispatch.append(load_template("dispatch", fragment=True).substitute(
             guard=guard, action=action
         ))
-    if not direct:
+    if operation.query:
+        qualified_imports.add("Gv")
+        state_imports.add("get")
+        query_code = "\n\n" + load_template("query", fragment=True).substitute(
+            name=query_name,
+            signature=" -> ".join([
+                *(kind.render(type_reference) for kind in operation.arguments.values()),
+                "Gv",
+                operation.result.render(type_reference),
+            ]),
+            binding=" ".join([query_name, *arguments.values(), "before"]),
+            dispatch="\n".join(dispatch),
+            fallback_guard=fallback_guard,
+            label=label,
+        )
+        invocation = " ".join([query_name, *arguments.values(), "before"])
+        body = f"    before <- get\n    pure $! {invocation}"
+    elif not direct:
         body = load_template("branch-selection", fragment=True).substitute(
             initial_state="    before <- get\n" if reads_before else "",
             branches="\n\n        ".join(branches),
@@ -409,8 +539,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         )
 
     return (
-        name,
-        not direct,
+        f"{name}, {query_name}" if operation.query else name,
+        operation.query or not direct,
         load_template("operation", fragment=True).substitute(
             name=name,
             signature=" -> ".join(
@@ -428,7 +558,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 haskell_string(line.text) for line in operation.protected_by
             ),
             body=body,
-        ),
+        ) + query_code,
     )
 
 
@@ -436,6 +566,11 @@ def translate(spec, objects=None):
     if objects is None:
         objects = {**load_objects(spec.imports), spec.source.stem: spec}
     module = module_name(spec.source)
+    type_exports = ", ".join([f"{module}(..)", *spec.aliases])
+    if spec.instance == "dynamic":
+        return load_template("type-only").substitute(
+            source=spec.source.name, module=module, type_exports=type_exports
+        )
     state_imports = {"StateT"}
     qualified_imports = set()
     rendered = [
@@ -448,6 +583,7 @@ def translate(spec, objects=None):
         else "",
         source=spec.source.name,
         module=module,
+        type_exports=type_exports,
         exports=", ".join(name for name, _, _ in rendered),
         state_imports=", ".join(sorted(state_imports)),
         qualified_imports="".join(
@@ -475,7 +611,7 @@ def translate_global(source, specs):
     constructors = {"Gv"}
     for spec in specs.values():
         module = module_name(spec.source)
-        for name in [module, *spec.enums]:
+        for name in [module, *spec.enums, *spec.aliases]:
             if name in type_owners:
                 raise ValueError(f"{spec.source}: duplicate generated type {name} from {type_owners[name]}")
             type_owners[name] = spec.source
@@ -497,26 +633,39 @@ def translate_global(source, specs):
         visible_sources = {item.source for item in scope}
         fields = []
         defaults = []
+
+        def resolve(type_name):
+            target = type_owners.get(type_name)
+            if target is not None and target != source and target not in visible_sources:
+                raise ValueError(
+                    f"{spec.source}: type {type_name} needs a direct import"
+                )
+            return type_name
+
+        for alias, kind in spec.aliases.items():
+            objects.append(load_template("type-alias", fragment=True).substitute(
+                name=alias, target=kind.render(resolve)
+            ))
         for field_name, field in spec.fields.items():
+            selector = f"{name}_{field_name}"
+            fields.append((selector, field.kind.render(resolve)))
             if field.default is None:
+                if spec.instance == "dynamic":
+                    continue
                 raise ValueError(
                     f"{spec.source}:{field.number}: missing default for {field_name}"
                 )
-            def resolve(type_name):
-                target = type_owners.get(type_name)
-                if target is not None and target != source and target not in visible_sources:
-                    raise ValueError(
-                        f"{spec.source}:{field.number}: type {type_name} needs a direct import"
-                    )
-                return type_name
-
-            selector = f"{name}_{field_name}"
-            fields.append((selector, field.kind.render(resolve)))
             value = constant_expression(spec.source, field.number, field.default, enums)
             defaults.append(f"{selector} = {value}")
         objects.append(record(module, fields, "Eq, Show"))
-        globals_fields.append((name, module))
         initializer = module + (" {" + ", ".join(defaults) + "}" if defaults else "")
+        if spec.instance == "dynamic":
+            if fields and len(defaults) == len(fields):
+                objects.append(load_template("default-record", fragment=True).substitute(
+                    name=module, initializer=initializer
+                ))
+            continue
+        globals_fields.append((name, module))
         initial_objects.append(f"    , {name} = {initializer}")
     return load_template("gv").substitute(
         sources=", ".join(

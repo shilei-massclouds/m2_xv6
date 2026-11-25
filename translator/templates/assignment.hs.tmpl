@@ -1,4 +1,4 @@
 state $$ \gv ->
     let self = $object_field gv
         updated = $expression
-    in (updated, gv {$object_field = self {$field = updated}})
+    in (updated, gv {$object_field = self {$field = $field_value}})

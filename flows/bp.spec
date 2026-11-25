@@ -1,6 +1,8 @@
 import ../kernel/io.spec
 import ../kernel/smp_started.spec
 import proc.spec
+import ../kernel/proc_allocator.spec
+import ../kernel/init_proc.spec
 import ../kernel/run_q.spec
 
 visibility: CPUSCOPE_CV
@@ -8,6 +10,7 @@ visibility: CPUSCOPE_CV
 props:
     state: FlowState = FlowState.Running
     inited: Bool = False
+    curr_proc: Maybe<ProcRef> = Nothing
 
 start() -> ():
     requires:
@@ -16,6 +19,8 @@ start() -> ():
         smp_started.started == False
     actions:
         io.printk()
+        let init_ref = proc_allocator.alloc()
+        self.publish_init(init_ref)
 
         # bp will never be preempted.
         Preemption.disable()
@@ -33,6 +38,16 @@ start() -> ():
         self.state == FlowState.Running
         self.inited == True
         smp_started.started == True
+        init_proc.ref == init_ref
+
+publish_init(init_ref: Maybe<ProcRef>) -> ():
+    requires:
+        match(init_ref, Just(ref))
+    actions:
+        init_proc.init_once(ref)
+        run_q.put(ref)
+    ensures:
+        init_proc.ref == Just(ref)
 
 sched_loop() -> ():
     requires:
@@ -44,22 +59,29 @@ sched_loop() -> ():
     ensures:
         self.state == FlowState.WFI || self.state == FlowState.Running || self.state == FlowState.Switched
 
-switch_to(next: Maybe<Proc>) -> ():
+switch_to(next: Maybe<ProcRef>) -> ():
     requires:
         match(next, Nothing)
         self.state == FlowState.Running
+        self.curr_proc == Nothing
     actions:
         self.state = FlowState.WFI
         ()
     ensures:
         self.state == FlowState.WFI
+        self.curr_proc == Nothing
 
     requires:
-        match(next, Just(flow))
+        match(next, Just(ref))
         self.state == FlowState.Running
+        self.curr_proc == Nothing
+        proc_allocator.get_state(ref) == Just(FlowState.Runnable)
     actions:
-        # TODO: update the selected process state.
+        proc_allocator.set_state(ref, FlowState.Runnable, FlowState.Running)
+        self.curr_proc = Just(ref)
         self.state = FlowState.Switched
         ()
     ensures:
         self.state == FlowState.Switched
+        self.curr_proc == Just(ref)
+        proc_allocator.get_state(ref) == Just(FlowState.Running)

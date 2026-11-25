@@ -41,6 +41,7 @@ import %PATH/OBJECT.spec
 
 types:
     enum FlowState = Running | WFI | Switched
+    type ProcRef = Int
 
 visibility: CPUSCOPE_CV
 
@@ -70,12 +71,18 @@ fields and one or more operations.
 Each operation takes zero or more typed arguments and has one return type.
 Use a Haskell type name, `()`, a list `[T]`, or an optional value `Maybe<T>`
 for each declared type. The optional `types` section before `props` declares
-enumerations. Refer to their values as `FlowState.Running`, and use a direct
-import to refer to a type declared in another specification. The file stem
+enumerations and aliases. Refer to enum values as `FlowState.Running`, and use
+a direct import to refer to a type declared in another specification. The file stem
 `proc` gives the object name `proc` and the record type `Proc`. A stem with
 underscores such as `run_q` gives the record type `RunQ`.
-Each object field needs a constant default for entry generation. For example,
+Each singleton field needs a constant default for entry generation. For example,
 `name: String = "initial"` and `value: Int = 0` initialize a string and an integer.
+
+Place `instance: dynamic` after imports to declare a record type. For example,
+`Proc(pid, FlowState.Creating)` supplies values in field declaration order.
+When every field has a default, `Proc()` builds a record from those defaults.
+Dynamic specifications declare fields only. The default `instance: singleton`
+creates a field in `Gv` and supports operations on that instance.
 
 Put imports before the rest of a specification. Resolve relative paths from
 the importing file. A cross-object call needs a direct import in its own file.
@@ -103,6 +110,8 @@ after the last action, using the final state.
 
 An assignment `self.FIELD = EXPRESSION` yields the new field value. A call
 `OBJECT.OP(ARGUMENT, ...)` yields the callee's result, for example `obj0.op0(0)`.
+A slot assignment `self.FIELD[index] = EXPRESSION` yields the updated element
+and replaces just that element in the list.
 A value expression yields its value. Use `()` for a unit result.
 Use `Nothing` and `Just(value)` for optional values. A local binding such as
 `let next = run_q.pick()` saves the result for later actions and postconditions in
@@ -110,14 +119,26 @@ the same branch. Place a result-producing action after the local binding. Use
 `self.operation(...)` to call another method of the current object.
 
 Expressions can use `self.FIELD`, the operation's arguments, literals, and the
-functions `show`, `length`, and `last`. Use `last` with a nonempty list. The
-supported operators are `+`, `-`, `*`, `/`, `++`, `==`, `/=`, `<`, `<=`, `>`,
+functions `show`, `length`, and `last`. Use `last` with a nonempty list. Use
+`replicate 64 Nothing` to initialize 64 empty slots. `elemIndex(value, xs)`
+returns the first matching zero-based index as `Maybe<Int>`. Read a slot as
+`self.FIELD[index]` and check the index bounds before reading or replacing it.
+A local binding can read a field of a dynamic record as `proc.state` when
+that field identifies one visible dynamic type.
+The supported operators are `+`, `-`, `*`, `/`, `++`, `==`, `/=`, `<`, `<=`, `>`,
 `>=`, `&&`, and `||`. Use parentheses for grouping.
 
 `requires` and `ensures` can read `OBJECT.FIELD` from a directly imported
 object. All conditions in a phase read the same `Gv` snapshot. `requires`
 reads it after guard acquisition and before the actions. `ensures` reads it
 after the actions and before guard release.
+
+Declare a read-only operation with `query`, as in `query get(ref: ProcRef) -> Maybe<Proc>:`.
+Each query branch has one value expression in `actions:`. A call in a contract,
+such as `proc_allocator.get(ref) /= Nothing`, evaluates the query on that
+contract's snapshot without entering a separate operation. The query checks
+its own requirements against the same snapshot. A standalone call or local
+binding in `actions:` uses the normal operation entry and exit hooks.
 
 Use `let name = EXPRESSION` in either condition section to name a value from
 that section's snapshot. The name is visible from its declaration through the
@@ -131,11 +152,17 @@ contention counts against a tuple of integer literals, as in
 
 ## Global state and contention
 
-Each object reachable from `main.spec` through imports contributes one direct
-field to `Gv`, the global state. For example, `bp.spec` and `obj0.spec` contribute
+Each singleton object reachable from `main.spec` through imports contributes one
+direct field to `Gv`, the global state. For example, `bp.spec` and `obj0.spec` contribute
 `bp` and `obj0`, respectively. `initialGv` uses the imported objects' field defaults.
 The caller and callee use the same `Gv`. `self` refers to the current object in
 each operation.
+
+The process allocator owns a 64-slot `[Maybe<Proc>]`. `ProcRef` is the slot
+index used by the run queue, `bp.curr_proc`, and `init_proc.ref`. Boot registers
+the first allocation as `init_proc` and puts it on the run queue. The allocator
+keeps that slot occupied. Callers must remove all queue and CPU references
+before freeing any other slot. An index may be reused by a later allocation.
 
 `Gv.cv` starts as `(0,0,0,0)` in local IRQ, local tasks, remote IRQ, and remote
 tasks order. Each component starts with one global protection, which covers

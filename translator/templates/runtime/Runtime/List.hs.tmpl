@@ -1,0 +1,7 @@
+module Runtime.List (replaceAt) where
+
+replaceAt :: Int -> a -> [a] -> [a]
+replaceAt index value values
+    | index >= 0, (prefix, _ : suffix) <- splitAt index values =
+        prefix ++ (value : suffix)
+    | otherwise = error "replace_at: index out of bounds"

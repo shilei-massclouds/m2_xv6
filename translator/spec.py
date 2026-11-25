@@ -7,10 +7,12 @@ from pathlib import Path
 IDENTIFIER = r"[a-z_][A-Za-z0-9_]*"
 TYPE_NAME = r"[A-Z][A-Za-z0-9_]*"
 ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*({TYPE_NAME}(?:\s*\|\s*{TYPE_NAME})*)")
+TYPE_ALIAS = re.compile(rf"type\s+({TYPE_NAME})\s*=\s*(.+)")
+INSTANCE = re.compile(r"instance:\s*(singleton|dynamic)")
 DECLARATION = re.compile(rf"({IDENTIFIER}):\s*(.+)")
 FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
 IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
-OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
+OPERATION = re.compile(rf"(?:(query)\s+)?({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
 VISIBILITIES = {
@@ -20,12 +22,19 @@ VISIBILITIES = {
 STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
-VALUE_NAMES = {"show", "length", "last", "True", "False", "Nothing", "Just"}
+VALUE_NAMES = {"show", "length", "last", "replicate", "True", "False", "Nothing", "Just"}
+LIST_FUNCTIONS = {
+    "elemIndex": "Data.List.elemIndex",
+    "index_of": "Data.List.elemIndex",
+    "list_at": "(!!)",
+    "replace_at": "Runtime.List.replaceAt",
+}
 BINDING_KEYWORDS = {
     "case", "class", "data", "default", "deriving", "do", "else", "if", "import",
     "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype",
     "of", "then", "type", "where", "self", "match", "_",
 }
+RESERVED_BINDINGS = BINDING_KEYWORDS | VALUE_NAMES | LIST_FUNCTIONS.keys()
 TOKEN = re.compile(
     QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
     rf"|(?P<enum>{TYPE_NAME})\.(?P<variant>{TYPE_NAME})"
@@ -64,6 +73,7 @@ class Branch:
 @dataclass
 class Operation:
     name: str
+    query: bool
     arguments: dict[str, SpecType]
     result: SpecType
     visibility: str | None
@@ -83,9 +93,11 @@ class Field:
 class ObjectSpec:
     source: Path
     imports: dict[str, Path]
+    instance: str
     visibility: str | None
     guards: list[Line]
     enums: dict[str, list[str]]
+    aliases: dict[str, SpecType]
     fields: dict[str, Field]
     operations: dict[str, Operation]
 
@@ -235,15 +247,27 @@ def parse_spec(source):
                 break
         return visibility, sections
 
+    instance = "singleton"
+    if lines and lines[0].text.startswith("instance:"):
+        declaration, _ = take(0, INSTANCE, "instance: singleton or dynamic")
+        instance = declaration[1]
     object_visibility, object_sections = metadata(0, {"guards", "types"})
     enums = {}
+    aliases = {}
     for line in object_sections.get("types", []):
+        alias = TYPE_ALIAS.fullmatch(line.text)
+        if alias:
+            name, kind = alias.groups()
+            if name in enums or name in aliases:
+                raise ValueError(f"{source}:{line.number}: duplicate type {name}")
+            aliases[name] = parse_type(source, line.number, kind)
+            continue
         declaration = ENUM.fullmatch(line.text)
         if not declaration:
-            raise ValueError(f"{source}:{line.number}: expected enum Type = Variant | Variant")
+            raise ValueError(f"{source}:{line.number}: expected an enum or type alias")
         name, variants = declaration.groups()
         values = [value.strip() for value in variants.split("|")]
-        if name in enums or len(values) != len(set(values)):
+        if name in enums or name in aliases or len(values) != len(set(values)):
             raise ValueError(f"{source}:{line.number}: duplicate enum or variant in {name}")
         enums[name] = values
     take(0, re.compile("props:"), "props:")
@@ -257,11 +281,16 @@ def parse_spec(source):
             raise ValueError(f"{source}:{number}: duplicate field {name}")
         fields[name] = Field(parse_type(source, number, type_name), default, number)
     operations = {}
+    if instance == "dynamic":
+        if index < len(lines):
+            raise ValueError(f"{source}:{lines[index].number}: dynamic instances declare fields only")
+        if object_visibility is not None or "guards" in object_sections:
+            raise ValueError(f"{source}: visibility and guards require a singleton instance")
     while index < len(lines):
         header, number = take(
             0, OPERATION, "an operation signature (op(arg: Type) -> Type:)"
         )
-        name, parameters, result = header.groups()
+        query, name, parameters, result = header.groups()
         if name in operations:
             raise ValueError(f"{source}:{number}: duplicate operation {name}")
         arguments = {}
@@ -272,7 +301,7 @@ def parse_spec(source):
                     f"{source}:{number}: expected an argument declaration (name: Type)"
                 )
             argument, type_name = declaration.groups()
-            if argument in arguments or argument in BINDING_KEYWORDS | VALUE_NAMES:
+            if argument in arguments or argument in RESERVED_BINDINGS:
                 raise ValueError(
                     f"{source}:{number}: invalid or duplicate argument {argument}"
                 )
@@ -295,17 +324,19 @@ def parse_spec(source):
                 Branch(section("requires:"), section("actions:"), section("ensures:"))
             )
         operations[name] = Operation(
-            name, arguments, parse_type(source, number, result),
+            name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,
         )
-    if not operations:
+    if not operations and instance == "singleton":
         raise ValueError(f"{source}: expected at least one operation")
     return ObjectSpec(
         source,
         imports,
+        instance,
         object_visibility,
         object_sections.get("guards", []),
         enums,
+        aliases,
         fields,
         operations,
     )
@@ -333,6 +364,8 @@ def load_objects(imports):
                     raise ValueError(
                         f"{spec.source}:{line.number}: unknown protected_by object {line.text}"
                     )
+                if objects[line.text].instance != "singleton":
+                    raise ValueError(f"{spec.source}:{line.number}: protected_by needs a singleton object")
     return dict(sorted(objects.items()))
 
 
