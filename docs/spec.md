@@ -29,6 +29,9 @@ and exits with status 1.
 ```text
 import %PATH/OBJECT.spec
 
+types:
+    enum FlowState = Running | WFI | Switched
+
 visibility: CPUSCOPE_CV
 
 guards:
@@ -55,7 +58,11 @@ Lines whose first non-whitespace character is `#` are comments.
 Use four spaces per indentation level. A specification has zero or more
 fields and one or more operations.
 Each operation takes zero or more typed arguments and has one return type.
-Use a Haskell type name or `()` for each declared type.
+Use a Haskell type name, `()`, a list `[T]`, or an optional value `Maybe<T>`
+for each declared type. The optional `types` section before `props` declares
+enumerations. Refer to their values as `FlowState.Running`, and use a direct
+import to refer to a type declared in another specification. A file stem such
+as `proc_flow` gives the object name `proc_flow` and the record type `ProcFlow`.
 Each object field needs a constant default for entry generation. For example,
 `name: String = "initial"` and `value: Int = 0` initialize a string and an integer.
 
@@ -72,8 +79,13 @@ Each condition section is a conjunction. An empty section is true.
 The first matching `requires` selects its branch. `ensures` checks the final state.
 An unmatched operation or a failed `ensures` raises an error.
 
+Use `match(value, pattern)` in `requires` for `[]`, `(x:xs)`, `Nothing`, or
+`Just(x)`. Evaluate requirements in source order against the entry snapshot.
+Variables bound by a pattern are available in later requirements, actions,
+and postconditions of that branch.
+
 An `actions` section has one or more lines. Each line is a field assignment,
-an object operation call, a sync primitive call, or a value expression. Lines
+an object operation call, a sync primitive call, a local binding, or a value expression. Lines
 run in order and each passes its updated `Gv` to the next. The last line supplies
 the operation's result. Earlier results are discarded. The `ensures` checks run
 after the last action, using the final state.
@@ -81,6 +93,10 @@ after the last action, using the final state.
 An assignment `self.FIELD = EXPRESSION` yields the new field value. A call
 `OBJECT.OP(ARGUMENT, ...)` yields the callee's result, for example `obj0.op0(0)`.
 A value expression yields its value. Use `()` for a unit result.
+Use `Nothing` and `Just(value)` for optional values. A local binding such as
+`next = run_q.pick()` saves the result for later actions and postconditions in
+the same branch. Place a result-producing action after the local binding. Use
+`self.operation(...)` to call another method of the current object.
 
 Expressions can use `self.FIELD`, the operation's arguments, literals, and
 `show(expression)`. The supported operators are `+`, `-`, `*`, `/`,

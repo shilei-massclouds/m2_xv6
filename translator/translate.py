@@ -9,13 +9,18 @@ from string import Template
 from textwrap import indent
 
 IDENTIFIER = r"[a-z_][A-Za-z0-9_]*"
-TYPE = r"(?:[A-Z][A-Za-z0-9_]*|\(\))"
-DECLARATION = re.compile(rf"({IDENTIFIER}):\s*({TYPE})")
-FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*({TYPE})(?:\s*=\s*(.+))?")
+TYPE_NAME = r"[A-Z][A-Za-z0-9_]*"
+ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*({TYPE_NAME}(?:\s*\|\s*{TYPE_NAME})*)")
+DECLARATION = re.compile(rf"({IDENTIFIER}):\s*(.+)")
+FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
 IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
-OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*({TYPE}):")
+OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
+LOCAL_BINDING = re.compile(rf"({IDENTIFIER})\s*=(?!=)\s*(.+)")
 OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
+MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
+CONS_PATTERN = re.compile(rf"\(\s*({IDENTIFIER})\s*:\s*({IDENTIFIER})\s*\)")
+JUST_PATTERN = re.compile(rf"Just\s*\(\s*({IDENTIFIER})\s*\)")
 ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
 SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
 GUARD_CALL = re.compile(r"([A-Z][A-Za-z0-9_]*)\(\s*self\s*\)")
@@ -38,13 +43,19 @@ SYNC_PRIMITIVES = {
 }
 STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
-ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|(,)")
-VALUE_NAMES = {"show", "True", "False"}
+ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
+VALUE_NAMES = {"show", "length", "True", "False", "Nothing", "Just"}
+BINDING_KEYWORDS = {
+    "case", "class", "data", "default", "deriving", "do", "else", "if", "import",
+    "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype",
+    "of", "then", "type", "where", "self", "match", "_",
+}
 TOKEN = re.compile(
     QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
+    rf"|(?P<enum>{TYPE_NAME})\.(?P<variant>{TYPE_NAME})"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
-    r"|==|/=|<=|>=|&&|\|\||[-+*/<>()]|\s+"
+    r"|==|/=|<=|>=|&&|\|\||[-+*/<>(),\[\]]|\s+"
 )
 
 TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
@@ -54,6 +65,30 @@ TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
 def load_template(name, *, fragment=False):
     source = (TEMPLATE_DIR / f"{name}.hs.tmpl").read_text(encoding="utf-8")
     return Template(source.removesuffix("\n") if fragment else source)
+
+
+@dataclass(frozen=True)
+class SpecType:
+    name: str
+    element: "SpecType | None" = None
+
+    def render(self, resolve):
+        if self.element is None:
+            return resolve(self.name)
+        value = self.element.render(resolve)
+        return f"[{value}]" if self.name == "[]" else f"(Maybe {value})"
+
+
+def parse_type(source, number, text):
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        return SpecType("[]", parse_type(source, number, text[1:-1]))
+    maybe = re.fullmatch(r"Maybe\s*<(.+)>", text)
+    if maybe:
+        return SpecType("Maybe", parse_type(source, number, maybe[1]))
+    if text == "()" or re.fullmatch(TYPE_NAME, text) and text != "Maybe":
+        return SpecType(text)
+    raise ValueError(f"{source}:{number}: invalid type {text!r}")
 
 
 @dataclass
@@ -73,8 +108,8 @@ class Branch:
 @dataclass
 class Operation:
     name: str
-    arguments: dict[str, str]
-    result: str
+    arguments: dict[str, SpecType]
+    result: SpecType
     visibility: str | None
     guards: list[Line]
     protected_by: list[Line]
@@ -83,7 +118,7 @@ class Operation:
 
 @dataclass
 class Field:
-    type_name: str
+    kind: SpecType
     default: str | None
     number: int
 
@@ -94,6 +129,7 @@ class ObjectSpec:
     imports: dict[str, Path]
     visibility: str | None
     guards: list[Line]
+    enums: dict[str, list[str]]
     fields: dict[str, Field]
     operations: dict[str, Operation]
 
@@ -110,7 +146,10 @@ def module_name(source):
         "operationHooks",
     }:
         raise ValueError(f"{source}: reserved object name {source.stem}")
-    return source.stem[0].upper() + source.stem[1:]
+    name = "".join(part[0].upper() + part[1:] for part in source.stem.split("_") if part)
+    if name in {"Gv", "Main", "OperationHooks"}:
+        raise ValueError(f"{source}: reserved generated name {name}")
+    return name
 
 
 def read_spec(source):
@@ -151,23 +190,44 @@ def expression_tokens(source, number, value):
         offset = token.end()
 
 
-def constant_expression(source, number, value):
+def enum_constructor(source, number, token, enums):
+    name, variant = token["enum"], token["variant"]
+    if variant not in enums.get(name, ()):
+        raise ValueError(f"{source}:{number}: unknown enum value {token[0]}")
+    return name + variant
+
+
+def constant_expression(source, number, value, enums, qualifier=""):
+    pieces = []
     for token in expression_tokens(source, number, value):
         if token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
             raise ValueError(
                 f"{source}:{number}: expected a constant expression, got {token[0]}"
             )
-    return value
+        if token["enum"]:
+            pieces.append(qualifier + enum_constructor(source, number, token, enums))
+        else:
+            pieces.append(token[0])
+    return "".join(pieces)
 
 
 def call_arguments(source, number, parameters):
     args = []
     if parameters.strip():
         start = 0
+        brackets = []
         for separator in ARGUMENT_SEPARATORS.finditer(parameters):
-            if separator[1]:
+            mark = separator[1]
+            if mark in {"(", "["}:
+                brackets.append(")" if mark == "(" else "]")
+            elif mark in {")", "]"}:
+                if not brackets or brackets.pop() != mark:
+                    raise ValueError(f"{source}:{number}: unbalanced call arguments")
+            elif mark == "," and not brackets:
                 args.append(parameters[start : separator.start()].strip())
                 start = separator.end()
+        if brackets:
+            raise ValueError(f"{source}:{number}: unbalanced call arguments")
         args.append(parameters[start:].strip())
         if not all(args):
             raise ValueError(f"{source}:{number}: empty object call argument")
@@ -228,7 +288,17 @@ def parse_spec(source):
                 break
         return visibility, sections
 
-    object_visibility, object_sections = metadata(0, {"guards"})
+    object_visibility, object_sections = metadata(0, {"guards", "types"})
+    enums = {}
+    for line in object_sections.get("types", []):
+        declaration = ENUM.fullmatch(line.text)
+        if not declaration:
+            raise ValueError(f"{source}:{line.number}: expected enum Type = Variant | Variant")
+        name, variants = declaration.groups()
+        values = [value.strip() for value in variants.split("|")]
+        if name in enums or len(values) != len(set(values)):
+            raise ValueError(f"{source}:{line.number}: duplicate enum or variant in {name}")
+        enums[name] = values
     take(0, re.compile("props:"), "props:")
     fields = {}
     while index < len(lines) and lines[index].indent == 4:
@@ -238,9 +308,7 @@ def parse_spec(source):
         name, type_name, default = field.groups()
         if name in fields:
             raise ValueError(f"{source}:{number}: duplicate field {name}")
-        if default is not None:
-            constant_expression(source, number, default)
-        fields[name] = Field(type_name, default, number)
+        fields[name] = Field(parse_type(source, number, type_name), default, number)
     operations = {}
     while index < len(lines):
         header, number = take(
@@ -257,11 +325,11 @@ def parse_spec(source):
                     f"{source}:{number}: expected an argument declaration (name: Type)"
                 )
             argument, type_name = declaration.groups()
-            if argument in arguments or argument in {"self", "show"}:
+            if argument in arguments or argument in BINDING_KEYWORDS | VALUE_NAMES:
                 raise ValueError(
                     f"{source}:{number}: invalid or duplicate argument {argument}"
                 )
-            arguments[argument] = type_name
+            arguments[argument] = parse_type(source, number, type_name)
 
         visibility, sections = metadata(4, {"guards", "protected_by"})
         guards = sections.get("guards", [])
@@ -280,7 +348,8 @@ def parse_spec(source):
                 Branch(section("requires:"), section("actions:"), section("ensures:"))
             )
         operations[name] = Operation(
-            name, arguments, result, visibility, guards, protected_by, branches
+            name, arguments, parse_type(source, number, result),
+            visibility, guards, protected_by, branches,
         )
     if not operations:
         raise ValueError(f"{source}: expected at least one operation")
@@ -289,9 +358,18 @@ def parse_spec(source):
         imports,
         object_visibility,
         object_sections.get("guards", []),
+        enums,
         fields,
         operations,
     )
+
+
+def visible_specs(spec, objects):
+    return [spec, *(objects[name] for name in spec.imports if name != spec.source.stem)]
+
+
+def visible_enums(specs):
+    return {name: variants for spec in specs for name, variants in spec.enums.items()}
 
 
 def render_operation(spec, operation, state_imports, qualified_imports, objects):
@@ -310,6 +388,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             raise ValueError(f"{source}:{line.number}: expected {expected}")
         qualified_imports.add("Runtime.SyncPrimitives")
         guards.append(f'Runtime.SyncPrimitives.{GUARDS[call[1]]} "{object_name}"')
+
+    scope = visible_specs(spec, objects)
+    enums = visible_enums(scope)
+    own_module = module_name(source)
+    imported_types = {module_name(item.source) for item in scope} | enums.keys()
 
     local_names = {
         "gv",
@@ -333,14 +416,20 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     arguments = {
         arg: f"{arg}'" if arg in local_names else arg for arg in operation.arguments
     }
+    bindings = arguments.copy()
     object_field = f"Gv.{source.stem}"
 
     def type_reference(type_name):
-        stem = type_name[0].lower() + type_name[1:]
-        if stem != source.stem and stem in spec.imports:
+        if type_name != own_module and type_name in imported_types:
             qualified_imports.add("Gv")
             return f"Gv.{type_name}"
         return type_name
+
+    def bind(line, name):
+        if name in bindings or name in BINDING_KEYWORDS | VALUE_NAMES:
+            raise ValueError(f"{source}:{line.number}: invalid or duplicate binding {name}")
+        bindings[name] = f"{name}'" if name in local_names else name
+        return bindings[name]
 
     def expression(line, value, self_state, *, snapshot=None):
         pieces = []
@@ -379,8 +468,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                     text = f"(Gv.{target}_{field} (Gv.{target} {snapshot}))"
                 reads_state = True
                 qualified_imports.add("Gv")
-            elif identifier in arguments:
-                text = arguments[identifier]
+            elif token["enum"]:
+                qualified_imports.add("Gv")
+                text = f"Gv.{enum_constructor(source, line.number, token, enums)}"
+            elif identifier in bindings:
+                text = bindings[identifier]
             elif identifier and identifier not in VALUE_NAMES:
                 raise ValueError(f"{source}:{line.number}: unknown name {identifier}")
             pieces.append(text)
@@ -416,6 +508,32 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             condition = " && ".join(f"({value})" for value in expressions)
         return condition, reads_state
 
+    def branch_guards(lines):
+        guards = []
+        reads_state = False
+        for line in lines:
+            match = MATCH_CONDITION.fullmatch(line.text)
+            if not match:
+                condition, reads = conditions([line], "before")
+                guards.append(f"({condition})")
+            else:
+                value, pattern = (part.strip() for part in match.groups())
+                value, reads = expression(line, value, f"({object_field} before)", snapshot="before")
+                cons = CONS_PATTERN.fullmatch(pattern)
+                just = JUST_PATTERN.fullmatch(pattern)
+                if cons:
+                    head, tail = (bind(line, variable) for variable in cons.groups())
+                    pattern = f"({head} : {tail})"
+                elif just:
+                    pattern = f"Just {bind(line, just[1])}"
+                elif pattern not in {"[]", "Nothing"}:
+                    raise ValueError(f"{source}:{line.number}: unsupported match pattern {pattern}")
+                guards.append(f"{pattern} <- {value}")
+            reads_state |= reads
+        if reads_state:
+            state_imports.add("get")
+        return ", ".join(guards), reads_state
+
     def render_action(line):
         assignment = ASSIGNMENT.fullmatch(line.text)
         if assignment:
@@ -449,9 +567,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         call = OBJECT_CALL.fullmatch(line.text)
         if call:
             target, method, parameters = call.groups()
-            target_source = (
-                source if target == source.stem else spec.imports.get(target)
-            )
+            if target == "self":
+                target = source.stem
+            target_source = source if target == source.stem else spec.imports.get(target)
             if target_source is None:
                 raise ValueError(
                     f"{source}:{line.number}: object {target} needs a direct import"
@@ -478,23 +596,50 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         return "pure ()" if value == "()" else f"pure ({value})"
 
     branches = []
+    dispatch = []
     first = operation.branches[0]
     direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
     reads_before = False
     for index, branch in enumerate(operation.branches):
+        bindings = arguments.copy()
+        pattern_branch = any(MATCH_CONDITION.fullmatch(line.text) for line in branch.requires)
+        if pattern_branch:
+            guard, reads = branch_guards(branch.requires)
+            requires_definition = ""
+        else:
+            requires, reads = conditions(branch.requires, "before")
+            guard = f"requires{index}"
+            requires_definition = f"requires{index} = {requires}\n        "
+        reads_before |= reads
+        action = f"action{index}" + "".join(
+            f" {bindings[name]}" for name in bindings if name not in arguments
+        )
+
         if not branch.actions:
             raise ValueError(f"{source}: {label} branch {index} needs an action")
-        actions = [f"_ <- {render_action(line)}" for line in branch.actions[:-1]]
-        last_action = render_action(branch.actions[-1])
+        actions = []
+        for line in branch.actions[:-1]:
+            local = LOCAL_BINDING.fullmatch(line.text)
+            if local:
+                value = render_action(Line(line.number, line.indent, local[2]))
+                actions.append(f"{bind(line, local[1])} <- {value}")
+            else:
+                actions.append(f"_ <- {render_action(line)}")
+        last = branch.actions[-1]
+        if LOCAL_BINDING.fullmatch(last.text):
+            raise ValueError(f"{source}:{last.number}: return a value after the local binding")
+        last_action = render_action(last)
         ensures_definition = ""
         if branch.ensures:
             ensures, reads_after = conditions(branch.ensures, "after")
             actions.append(f"result <- {last_action}")
-            condition = f"ensures{index}"
+            condition = f"ensures{index}" + "".join(
+                f" {bindings[name]}" for name in bindings if name not in arguments
+            )
             if reads_after:
                 condition += " after"
                 actions.append("after <- get")
-            ensures_definition = f"        {condition} = {ensures}\n"
+            ensures_definition = f"{condition} = {ensures}\n        "
             actions.append(
                 load_template("ensures", fragment=True).substitute(
                     index=index, condition=condition, label=label
@@ -506,24 +651,22 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         if direct:
             body = indent(action_body, "    ")
             continue
-        requires, reads = conditions(branch.requires, "before")
-        reads_before |= reads
         branches.append(
             load_template("branch", fragment=True).substitute(
-                index=index,
-                requires=requires,
+                requires_definition=requires_definition,
                 ensures_definition=ensures_definition,
+                action=action,
                 body=indent(action_body, "            "),
             )
         )
+        dispatch.append(load_template("dispatch", fragment=True).substitute(
+            guard=guard, action=action
+        ))
     if not direct:
         body = load_template("branch-selection", fragment=True).substitute(
             initial_state="    before <- get\n" if reads_before else "",
             branches="\n\n        ".join(branches),
-            dispatch="\n".join(
-                load_template("dispatch", fragment=True).substitute(index=index)
-                for index in range(len(branches))
-            ),
+            dispatch="\n".join(dispatch),
             label=label,
         )
 
@@ -534,8 +677,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             name=name,
             signature=" -> ".join(
                 [
-                    *(type_reference(kind) for kind in operation.arguments.values()),
-                    f"StateT Gv IO {type_reference(operation.result)}",
+                    *(kind.render(type_reference) for kind in operation.arguments.values()),
+                    f"StateT Gv IO {operation.result.render(type_reference)}",
                 ]
             ),
             binding=" ".join([name, *arguments.values()]),
@@ -552,6 +695,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
 
 
 def translate(spec, objects=None):
+    if objects is None:
+        objects = {**load_objects(spec.imports), spec.source.stem: spec}
     module = module_name(spec.source)
     state_imports = {"StateT"}
     qualified_imports = set()
@@ -690,12 +835,14 @@ def translate_main(source, name, lines, imports, objects):
         )
     binding = f"{target}_{method}"
     invocation = binding
+    enum_import = ""
     if args:
-        values = " ".join(
-            f"({constant_expression(source, entry.number, arg)})" for arg in args
-        )
-        invocation = f"({binding} {values})"
-    returns_unit = operation.result == "()"
+        enums = visible_enums(objects[name] for name in imports)
+        values = [constant_expression(source, entry.number, arg, enums, "Gv.") for arg in args]
+        if enums:
+            enum_import = "import qualified Gv\n"
+        invocation = f"({binding} " + " ".join(f"({value})" for value in values) + ")"
+    returns_unit = operation.result.name == "()"
     result_imports = "runEntry"
     run_entry = "runEntry"
     if expectation:
@@ -709,6 +856,7 @@ def translate_main(source, name, lines, imports, objects):
         binding=binding,
         entry=invocation,
         contention_vector=initializer[1],
+        enum_import=enum_import,
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
         result_imports=result_imports,
@@ -717,20 +865,42 @@ def translate_main(source, name, lines, imports, objects):
 
 
 def translate_global(source, specs):
-    def record(name, fields):
+    def record(name, fields, deriving):
         declarations = "\n    , ".join(
             f"{field} :: {type_name}" for field, type_name in fields
         )
         return load_template("record", fragment=True).substitute(
-            name=name, fields=f"\n    {{ {declarations}\n    }}" if declarations else ""
+            name=name, fields=f"\n    {{ {declarations}\n    }}" if declarations else "",
+            deriving=deriving,
         )
 
     objects = []
     globals_fields = [("cv", "ContentionVector")]
     initial_objects = []
-    object_types = {module_name(spec.source): name for name, spec in specs.items()}
+    type_owners = {"Gv": source, "ContentionVector": source}
+    constructors = {"Gv"}
+    for spec in specs.values():
+        module = module_name(spec.source)
+        for name in [module, *spec.enums]:
+            if name in type_owners:
+                raise ValueError(f"{spec.source}: duplicate generated type {name} from {type_owners[name]}")
+            type_owners[name] = spec.source
+        constructors.add(module)
+    for spec in specs.values():
+        for name, variants in spec.enums.items():
+            variants = [name + variant for variant in variants]
+            for variant in variants:
+                if variant in constructors:
+                    raise ValueError(f"{spec.source}: duplicate generated constructor {variant}")
+                constructors.add(variant)
+            objects.append(load_template("enum", fragment=True).substitute(
+                name=name, variants=" | ".join(variants)
+            ))
     for name, spec in specs.items():
         module = module_name(spec.source)
+        scope = visible_specs(spec, specs)
+        enums = visible_enums(scope)
+        visible_sources = {item.source for item in scope}
         fields = []
         defaults = []
         for field_name, field in spec.fields.items():
@@ -738,15 +908,19 @@ def translate_global(source, specs):
                 raise ValueError(
                     f"{spec.source}:{field.number}: missing default for {field_name}"
                 )
-            target = object_types.get(field.type_name)
-            if target is not None and target != name and target not in spec.imports:
-                raise ValueError(
-                    f"{spec.source}:{field.number}: type {field.type_name} needs a direct import"
-                )
+            def resolve(type_name):
+                target = type_owners.get(type_name)
+                if target is not None and target != source and target not in visible_sources:
+                    raise ValueError(
+                        f"{spec.source}:{field.number}: type {type_name} needs a direct import"
+                    )
+                return type_name
+
             selector = f"{name}_{field_name}"
-            fields.append((selector, field.type_name))
-            defaults.append(f"{selector} = {field.default}")
-        objects.append(record(module, fields))
+            fields.append((selector, field.kind.render(resolve)))
+            value = constant_expression(spec.source, field.number, field.default, enums)
+            defaults.append(f"{selector} = {value}")
+        objects.append(record(module, fields, "Eq, Show"))
         globals_fields.append((name, module))
         initializer = module + (" {" + ", ".join(defaults) + "}" if defaults else "")
         initial_objects.append(f"    , {name} = {initializer}")
@@ -755,7 +929,7 @@ def translate_global(source, specs):
             relpath(spec.source, source.parent) for spec in specs.values()
         ),
         objects="\n\n".join(objects),
-        global_record=record("Gv", globals_fields),
+        global_record=record("Gv", globals_fields, "Show"),
         initial_objects="\n".join(initial_objects),
     )
 
