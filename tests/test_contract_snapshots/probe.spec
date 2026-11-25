@@ -9,3 +9,10 @@ check(expected_before: Bool, expected_after: Bool) -> ():
         flag.start()
     ensures:
         flag.started == expected_after
+
+verify_started() -> Bool:
+    requires:
+        flag.started == True
+    actions:
+        True
+    ensures:

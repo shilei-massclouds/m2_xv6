@@ -1,8 +1,11 @@
 import probe.spec
+import flag.spec
 
 reads_before_and_after:
     contention_vector: zeroCV
     entry: probe.check(False, True)
+    flows:
+        probe.verify_started: flag.start
     expect_result: Ok
 
 rejects_wrong_before_value:

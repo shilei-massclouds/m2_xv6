@@ -17,7 +17,9 @@ IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 LOCAL_BINDING = re.compile(rf"({IDENTIFIER})\s*=(?!=)\s*(.+)")
-OBJECT_CALL = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})\((.*)\)")
+METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
+OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
+FLOW = re.compile(rf"{METHOD_NAME}:\s*{METHOD_NAME}")
 MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
 CONS_PATTERN = re.compile(rf"\(\s*({IDENTIFIER})\s*:\s*({IDENTIFIER})\s*\)")
 JUST_PATTERN = re.compile(rf"Just\s*\(\s*({IDENTIFIER})\s*\)")
@@ -132,6 +134,22 @@ class ObjectSpec:
     enums: dict[str, list[str]]
     fields: dict[str, Field]
     operations: dict[str, Operation]
+
+
+@dataclass
+class EntryCall:
+    module: str
+    binding: str
+    arguments: list[str]
+    returns_unit: bool
+    uses_enums: bool
+
+
+@dataclass
+class EntryProgram:
+    contention_vector: str
+    calls: tuple[EntryCall, ...]
+    result_check: str = ""
 
 
 def module_name(source):
@@ -752,15 +770,15 @@ def load_objects(imports):
 def entry_targets(source, lines):
     if (
         lines
+        and lines[0].indent == 0
         and lines[0].text.startswith("contention_vector:")
-        and all(line.indent == 0 for line in lines)
     ):
-        return {"hello": lines}
+        return {"hello": (0, lines)}
 
     targets = {}
     block = None
     for line in lines:
-        if line.indent == 4 and block is not None:
+        if line.indent and block is not None:
             block.append(line)
             continue
         header = ENTRY_TARGET.fullmatch(line.text)
@@ -771,7 +789,8 @@ def entry_targets(source, lines):
         name = header[1]
         if name in targets:
             raise ValueError(f"{source}:{line.number}: duplicate target {name}")
-        block = targets[name] = []
+        block = []
+        targets[name] = (4, block)
     if not targets:
         raise ValueError(f"{source}: expected at least one target")
     return targets
@@ -807,64 +826,120 @@ def result_expectation(source, line):
     )
 
 
-def translate_main(source, name, lines, imports, objects):
-    if len(lines) not in (2, 3):
-        raise ValueError(
-            f"{source}: target {name} needs contention_vector and entry, optionally followed by expect_result"
-        )
-    cv, entry, *expectation = lines
-    initializer = re.fullmatch(r"contention_vector:\s*(zeroCV)", cv.text)
-    if not initializer:
-        raise ValueError(f"{source}:{cv.number}: expected contention_vector: zeroCV")
-    call = re.fullmatch(rf"entry:\s*{OBJECT_CALL.pattern}", entry.text)
-    if not call:
-        raise ValueError(
-            f"{source}:{entry.number}: expected entry: object.operation(...)"
-        )
-    target, method, parameters = call.groups()
+def resolve_entry_call(source, number, target, method, parameters, imports, objects):
     if target not in imports:
         raise ValueError(
-            f"{source}:{entry.number}: entry object {target} needs a direct import"
+            f"{source}:{number}: entry object {target} needs a direct import"
         )
     spec = objects[target]
     operation = spec.operations.get(method)
     if operation is None:
         raise ValueError(
-            f"{source}:{entry.number}: unknown entry operation {target}.{method}"
+            f"{source}:{number}: unknown entry operation {target}.{method}"
         )
-    args = call_arguments(source, entry.number, parameters)
+    args = call_arguments(source, number, parameters)
     if len(args) != len(operation.arguments):
         raise ValueError(
-            f"{source}:{entry.number}: {target}.{method} expects {len(operation.arguments)} arguments"
+            f"{source}:{number}: {target}.{method} expects {len(operation.arguments)} arguments"
         )
-    binding = f"{target}_{method}"
-    invocation = binding
-    enum_import = ""
-    if args:
-        enums = visible_enums(objects[name] for name in imports)
-        values = [constant_expression(source, entry.number, arg, enums, "Gv.") for arg in args]
-        if enums:
-            enum_import = "import qualified Gv\n"
-        invocation = f"({binding} " + " ".join(f"({value})" for value in values) + ")"
-    returns_unit = operation.result.name == "()"
-    result_imports = "runEntry"
-    run_entry = "runEntry"
-    if expectation:
-        expected = result_expectation(source, expectation[0])
-        entry_name = haskell_string(f"{target}.{method}({parameters})")
-        result_imports = "ExpectedResult(..), checkResult"
-        run_entry = f"checkResult {entry_name} {expected}"
+    enums = visible_enums(objects[name] for name in imports) if args else {}
+    return EntryCall(
+        module_name(spec.source),
+        f"{target}_{method}",
+        [constant_expression(source, number, arg, enums, "Gv.") for arg in args],
+        operation.result.name == "()",
+        bool(enums),
+    )
+
+
+def entry_programs(source, lines, imports, objects):
+    targets = entry_targets(source, lines)
+    programs = {}
+    for name, (indentation, block) in targets.items():
+        if len(block) < 2:
+            raise ValueError(f"{source}: target {name} needs contention_vector and entry")
+        cv, entry, *tail = block
+        initializer = re.fullmatch(r"contention_vector:\s*(zeroCV)", cv.text)
+        if cv.indent != indentation or not initializer:
+            raise ValueError(f"{source}:{cv.number}: expected contention_vector: zeroCV")
+        call = re.fullmatch(rf"entry:\s*{OBJECT_CALL.pattern}", entry.text)
+        if entry.indent != indentation or not call:
+            raise ValueError(
+                f"{source}:{entry.number}: expected entry: object.operation(...)"
+            )
+        target, method, parameters = call.groups()
+        invocation = resolve_entry_call(
+            source, entry.number, target, method, parameters, imports, objects
+        )
+        contention_vector = initializer[1]
+
+        result_check = ""
+        if tail and tail[-1].indent == indentation and tail[-1].text.startswith("expect_result:"):
+            expected = result_expectation(source, tail.pop())
+            entry_name = haskell_string(f"{target}.{method}({parameters})")
+            result_check = f"checkResult {entry_name} {expected}"
+        programs[name] = EntryProgram(contention_vector, (invocation,), result_check)
+
+        flows = []
+        if tail:
+            header, *flows = tail
+            if header.indent != indentation or header.text != "flows:":
+                raise ValueError(f"{source}:{header.number}: expected flows: or expect_result:")
+            if not flows:
+                raise ValueError(f"{source}:{header.number}: flows needs at least one declaration")
+
+        for line in flows:
+            flow = FLOW.fullmatch(line.text)
+            if line.indent != indentation + 4 or not flow:
+                raise ValueError(
+                    f"{source}:{line.number}: expected an indented object.operation: object.operation"
+                )
+            target, method, before_target, before_method = flow.groups()
+            after = resolve_entry_call(
+                source, line.number, target, method, "", imports, objects
+            )
+            before = resolve_entry_call(
+                source, line.number, before_target, before_method, "", imports, objects
+            )
+            base = f"{name}_{after.binding}"
+            flow_name = base
+            suffix = 2
+            while flow_name in targets or flow_name in programs:
+                flow_name = f"{base}_{suffix}"
+                suffix += 1
+            programs[flow_name] = EntryProgram(contention_vector, (before, after))
+    return programs
+
+
+def translate_main(source, program):
+    imports = {}
+    for call in program.calls:
+        imports.setdefault(call.module, set()).add(call.binding)
+    qualified = "qualified " if len(imports) > 1 else ""
+    operation_imports = "\n".join(
+        f"import {qualified}{module} ({', '.join(sorted(bindings))})"
+        for module, bindings in imports.items()
+    )
+    invocations = []
+    for call in program.calls:
+        invocation = f"{call.module}.{call.binding}" if qualified else call.binding
+        if call.arguments:
+            arguments = " ".join(f"({argument})" for argument in call.arguments)
+            invocation = f"({invocation} {arguments})"
+        invocations.append(invocation)
+    entry = invocations[0] if len(invocations) == 1 else f"({' >> '.join(invocations)})"
+    returns_unit = program.calls[-1].returns_unit
+    uses_enums = any(call.uses_enums for call in program.calls)
     return load_template("main").substitute(
         source=source.name,
-        module=module_name(spec.source),
-        binding=binding,
-        entry=invocation,
-        contention_vector=initializer[1],
-        enum_import=enum_import,
+        operation_imports=operation_imports,
+        entry=entry,
+        contention_vector=program.contention_vector,
+        enum_import="import qualified Gv\n" if uses_enums else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
-        result_imports=result_imports,
-        run_entry=run_entry,
+        result_imports="ExpectedResult(..), checkResult" if program.result_check else "runEntry",
+        run_entry=program.result_check or "runEntry",
     )
 
 
@@ -938,14 +1013,14 @@ def translate_global(source, specs):
     )
 
 
-def make_dependencies(objects, targets):
+def make_dependencies(objects, programs):
     sources = " ".join(relpath(spec.source) for spec in objects.values())
     modules = " ".join(f"{name}.hs" for name in objects)
     # Empty rules let Make refresh the import list when a dependency is removed.
     removed_sources = f"\n{sources}:\n" if sources else ""
     return (
         f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n"
-        f"PROGRAMS := {' '.join(targets)}\n{removed_sources}"
+        f"PROGRAMS := {' '.join(programs)}\n{removed_sources}"
     )
 
 
@@ -974,11 +1049,11 @@ def main():
         if args.project or args.make_deps:
             source = args.source.resolve()
             imports, lines = read_spec(source)
-            targets = entry_targets(source, lines)
             objects = load_objects(imports)
+            programs = entry_programs(source, lines, imports, objects)
             if args.make_deps:
                 args.output.write_text(
-                    make_dependencies(objects, targets), encoding="utf-8"
+                    make_dependencies(objects, programs), encoding="utf-8"
                 )
             else:
                 files = {
@@ -988,10 +1063,8 @@ def main():
                         for name, spec in objects.items()
                     },
                     **{
-                        f"entries/{name}.hs": translate_main(
-                            source, name, block, imports, objects
-                        )
-                        for name, block in targets.items()
+                        f"entries/{name}.hs": translate_main(source, program)
+                        for name, program in programs.items()
                     },
                 }
                 output_dir = args.output or source.parent / "build" / "main"

@@ -8,6 +8,8 @@ import bp.spec
 main:
     contention_vector: zeroCV
     entry: bp.start()
+    flows:
+        bp.sched_loop: bp.start
 ```
 
 Each named block defines an executable. `make` builds them under `build/bin/`,
@@ -15,14 +17,22 @@ and `make run` runs them in declaration order. Each entry starts with a fresh
 `Gv` and the CV declared in its block. A file with top-level
 `contention_vector` and `entry` defines a single target named `hello`.
 
+The optional `flows:` block follows `entry:`. Each row `A: B` names two
+zero-argument methods on directly imported objects and adds an executable.
+The executable initializes `Gv` once, runs `B`, then runs `A` with the state
+left by `B`. The example builds `main` and `main_bp_sched_loop`. Flow
+executables follow their entry in declaration order. If a generated name
+is already in use, a numeric suffix such as `_2` is appended.
+
 An entry block can end with `expect_result: Ok` or
 `expect_result: Err("message fragment")`. `Ok` expects normal completion.
 `Err` matches a nonempty fragment of a CV violation report or a Haskell `error`
 message. Use `\n` to match across report lines.
 A matching result is reported and exits with status 0. A mismatch prints the
 expected and actual results to standard error and exits with status 1.
-Without `expect_result`, a CV violation prints its report to standard error
-and exits with status 1.
+`expect_result` applies to the `entry:` executable. A flow executable or an
+entry without `expect_result` reports a CV violation to standard error and
+exits with status 1.
 
 ## Object specification
 
