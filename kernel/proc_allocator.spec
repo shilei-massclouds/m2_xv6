@@ -1,8 +1,15 @@
+# Todo: maybe we need to define Slot and self.table is [Slot],
+# because spinlock should be on Slot and not on ProcAllocator itself.
+# And also, ProcAllocator should have a marker of READ-ONLY.
+
 import ../flows/proc.spec
 import init_proc.spec
 
 types:
     type ProcRef = Int
+
+guards:
+    GuardSpinLock(self)
 
 props:
     # NPROC slots. Replacing a slot preserves the length and all other indices.
@@ -44,21 +51,14 @@ query get(ref: ProcRef) -> Maybe<Proc>:
         self.table[ref]
     ensures:
 
-query get_state(ref: ProcRef) -> Maybe<FlowState>:
+query get_state(ref: ProcRef) -> FlowState:
     requires:
         match(self.get(ref), Just(proc))
     actions:
-        Just(proc.state)
-    ensures:
-
-    requires:
-    actions:
-        Nothing
+        proc.state
     ensures:
 
 set_state(ref: ProcRef, old: FlowState, next: FlowState) -> ():
-    guards:
-        GuardSpinLock(self)
     requires:
         match(self.get(ref), Just(proc))
         proc.state == old
@@ -67,4 +67,4 @@ set_state(ref: ProcRef, old: FlowState, next: FlowState) -> ():
         self.table[ref] = Just(Proc(proc.pid, next))
         ()
     ensures:
-        self.get_state(ref) == Just(next)
+        self.get_state(ref) == next

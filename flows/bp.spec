@@ -75,7 +75,7 @@ switch_to(next: Maybe<ProcRef>) -> ():
         match(next, Just(ref))
         self.state == FlowState.Running
         self.curr_proc == Nothing
-        proc_allocator.get_state(ref) == Just(FlowState.Runnable)
+        proc_allocator.get_state(ref) == FlowState.Runnable
     actions:
         proc_allocator.set_state(ref, FlowState.Runnable, FlowState.Running)
         self.curr_proc = Just(ref)
@@ -84,4 +84,4 @@ switch_to(next: Maybe<ProcRef>) -> ():
     ensures:
         self.state == FlowState.Switched
         self.curr_proc == Just(ref)
-        proc_allocator.get_state(ref) == Just(FlowState.Running)
+        proc_allocator.get_state(ref) == FlowState.Running

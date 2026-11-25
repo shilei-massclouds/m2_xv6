@@ -26,11 +26,11 @@ pick() -> Maybe<ProcRef>:
 put(ref: ProcRef) -> ():
     requires:
         let old_queue = self.queue
-        proc_allocator.get_state(ref) == Just(FlowState.Creating)
+        proc_allocator.get_state(ref) == FlowState.Creating
     actions:
         proc_allocator.set_state(ref, FlowState.Creating, FlowState.Runnable)
         self.queue = self.queue ++ [ref]
         ()
     ensures:
         self.queue == old_queue ++ [ref]
-        proc_allocator.get_state(ref) == Just(FlowState.Runnable)
+        proc_allocator.get_state(ref) == FlowState.Runnable

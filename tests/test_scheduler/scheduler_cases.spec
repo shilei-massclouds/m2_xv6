@@ -27,7 +27,7 @@ after_boot() -> ():
         init_proc.ref == Just(0)
         bp.curr_proc == init_proc.ref
         run_q.queue == []
-        proc_allocator.get_state(0) == Just(FlowState.Running)
+        proc_allocator.get_state(0) == FlowState.Running
 
 created_to_running() -> ():
     requires:
@@ -41,13 +41,13 @@ created_to_running() -> ():
         bp.switch_to(next)
     ensures:
         allocated == Just(0)
-        created == Just(FlowState.Creating)
-        queued == Just(FlowState.Runnable)
+        created == FlowState.Creating
+        queued == FlowState.Runnable
         next == allocated
-        picked == Just(FlowState.Runnable)
+        picked == FlowState.Runnable
         run_q.queue == []
         bp.curr_proc == allocated
-        proc_allocator.get_state(0) == Just(FlowState.Running)
+        proc_allocator.get_state(0) == FlowState.Running
 
 rejects_second_put() -> ():
     requires:
