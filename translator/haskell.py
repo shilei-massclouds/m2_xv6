@@ -422,6 +422,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     dispatch = []
     first = operation.branches[0]
     direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
+    has_nexthop = operation.has_nexthop
+    step_name = f"{name}'step"
     reads_before = False
     fallback_guard = "otherwise"
     query_name = f"{name}'snapshot"
@@ -478,6 +480,20 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
         last_action = render_action(last)
+        branch_result = "result"
+        if has_nexthop:
+            hop = "Nothing"
+            if branch.nexthop is not None:
+                qualified_imports.add("OperationHooks")
+                target = branch.nexthop.text
+                target_name = f"{object_name}_{target}"
+                target_label = haskell_string(f"{object_name}.{target}")
+                if spec.operations[target].has_nexthop:
+                    target_action = f"snd <$> {target_name}'step"
+                else:
+                    target_action = f"Nothing <$ {target_name}"
+                hop = f"Just (OperationHooks.FlowStep {target_label} ({target_action}))"
+            branch_result = f"(result, {hop})"
         ensures_definition = ""
         if branch.ensures:
             ensures, declarations, reads_after = conditions(branch.ensures, "after")
@@ -492,9 +508,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             ensures_definition = f"{condition} = {ensures}\n        "
             actions.append(
                 load_template("ensures", fragment=True).substitute(
-                    index=index, condition=condition, label=label
+                    index=index, condition=condition, label=label, result=branch_result
                 )
             )
+        elif has_nexthop:
+            actions.extend([f"result <- {last_action}", f"pure {branch_result}"])
         else:
             actions.append(last_action)
         action_body = "\n".join(actions)
@@ -538,18 +556,28 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             label=label,
         )
 
+    argument_types = [kind.render(type_reference) for kind in operation.arguments.values()]
+    result_type = operation.result.render(type_reference)
+    public_signature = " -> ".join([*argument_types, f"StateT Gv IO {result_type}"])
+    binding_args = "".join(f" {arg}" for arg in arguments.values())
+    exports = f"{name}, {query_name}" if operation.query else name
+    wrapper = ""
+    signature = public_signature
+    if has_nexthop:
+        exports = f"{name}, {step_name}"
+        signature = " -> ".join([
+            *argument_types, f"StateT Gv IO ({result_type}, Maybe OperationHooks.FlowStep)"
+        ])
+        wrapper = load_template("flow-operation", fragment=True).substitute(
+            name=name, signature=public_signature, args=binding_args, step=step_name
+        ) + "\n\n"
     return (
-        f"{name}, {query_name}" if operation.query else name,
+        exports,
         operation.query or not direct,
-        load_template("operation", fragment=True).substitute(
-            name=name,
-            signature=" -> ".join(
-                [
-                    *(kind.render(type_reference) for kind in operation.arguments.values()),
-                    f"StateT Gv IO {operation.result.render(type_reference)}",
-                ]
-            ),
-            binding=" ".join([name, *arguments.values()]),
+        wrapper + load_template("operation", fragment=True).substitute(
+            name=step_name if has_nexthop else name,
+            signature=signature,
+            binding=(step_name if has_nexthop else name) + binding_args,
             object_name=object_name,
             operation_name=operation.name,
             visibility=f"Runtime.Contention.{VISIBILITIES[visibility]}",

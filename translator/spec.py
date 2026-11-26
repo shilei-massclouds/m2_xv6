@@ -15,6 +15,7 @@ IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"(?:(query)\s+)?({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
+NEXT_HOP = re.compile(rf"nexthop:\s*({IDENTIFIER})\(\s*\)")
 VISIBILITIES = {
     "FULLSCOPE_CV": "fullScopeCV",
     "CPUSCOPE_CV": "cpuScopeCV",
@@ -68,6 +69,7 @@ class Branch:
     requires: list[Line]
     actions: list[Line]
     ensures: list[Line]
+    nexthop: Line | None = None
 
 
 @dataclass
@@ -80,6 +82,10 @@ class Operation:
     guards: list[Line]
     protected_by: list[Line]
     branches: list[Branch]
+
+    @property
+    def has_nexthop(self):
+        return any(branch.nexthop is not None for branch in self.branches)
 
 
 @dataclass
@@ -216,6 +222,18 @@ def parse_spec(source):
             index += 1
         return lines[start:index]
 
+    def branch(query):
+        requires = section("requires:")
+        actions = section("actions:")
+        ensures = section("ensures:")
+        hop = None
+        if index < len(lines) and lines[index].indent == 4 and lines[index].text.startswith("nexthop:"):
+            target, number = take(4, NEXT_HOP, "nexthop: method() on the same object")
+            if query:
+                raise ValueError(f"{source}:{number}: a query cannot declare a nexthop")
+            hop = Line(number, 4, target[1])
+        return Branch(requires, actions, ensures, hop)
+
     def metadata(indentation, headings):
         visibility = None
         sections = {}
@@ -316,19 +334,25 @@ def parse_spec(source):
                     f"{source}:{line.number}: expected an object name in protected_by"
                 )
 
-        branches = [
-            Branch(section("requires:"), section("actions:"), section("ensures:"))
-        ]
+        branches = [branch(query)]
         while index < len(lines) and lines[index].indent == 4:
-            branches.append(
-                Branch(section("requires:"), section("actions:"), section("ensures:"))
-            )
+            branches.append(branch(query))
         operations[name] = Operation(
             name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,
         )
     if not operations and instance == "singleton":
         raise ValueError(f"{source}: expected at least one operation")
+    for operation in operations.values():
+        for arm in operation.branches:
+            hop = arm.nexthop
+            if hop is None:
+                continue
+            target = operations.get(hop.text)
+            if target is None or target.arguments:
+                raise ValueError(
+                    f"{source}:{hop.number}: nexthop {hop.text} requires a zero-argument method on the same object"
+                )
     return ObjectSpec(
         source,
         imports,

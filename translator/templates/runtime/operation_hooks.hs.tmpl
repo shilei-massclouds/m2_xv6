@@ -1,4 +1,4 @@
-module OperationHooks (withOperation) where
+module OperationHooks (withOperation, FlowStep(..), runFlow) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
@@ -29,3 +29,15 @@ withOperation object operation visibility guards protectedBy action = do
     result <- action
     exit name releases
     pure result
+
+data FlowStep = FlowStep String (StateT Gv IO (Maybe FlowStep))
+
+runFlow :: [(FlowStep, Maybe String)] -> StateT Gv IO ()
+runFlow [] = pure ()
+runFlow ((FlowStep name action, boundary) : rest) = do
+    next <- action
+    if boundary == Just name
+        then runFlow rest
+        else case next of
+            Just step -> runFlow ((step, boundary) : rest)
+            Nothing -> pure ()

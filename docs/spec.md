@@ -10,28 +10,26 @@ main:
     contention_vector: zeroCV
     entry: bp.start()
     flows:
-        bp.sched_loop: bp.start
         ap.start_wait: bp.start
-        ap.init_once: ap.start_wait
-        ap.sched_loop: ap.init_once
 ```
 
 `make` builds executables under `build/bin/`. Each executable starts with a fresh
 `Gv` and the CV declared in its block. A file with top-level `contention_vector`
 and `entry` uses `hello` as the block name.
 
-`entry:` is the root of the execution tree. Each row `A: B` in the optional
-`flows:` section makes `A` a child of `B`. Refer to methods of directly imported
-objects. Each child takes zero arguments, and the root takes the arguments
-from `entry:`. A child has exactly one parent and every node must reach the root.
-Rows can refer to parents declared later in the section.
+`entry:` starts the execution path. A `nexthop` follows a method on the same
+object. Each row `A: B` in the optional `flows:` section specifies a cross-object
+dependency. Refer to methods of directly imported objects. The program for
+that dependency follows the current flow to `B`, completes `B`, then continues
+from `A`. Each destination takes zero arguments, and the root takes the
+arguments from `entry:`. Each destination has one dependency. Rows can refer to
+parents declared later in the section.
 
-Each root-to-leaf path currently generates one executable that runs the whole
-path in order, passing the same `Gv` through the calls. The example builds
-`main_bp_sched_loop` and `main_ap_sched_loop`. `make run` visits the leaves in
-declaration order. A block with only `entry:` uses the block name for its sole
-executable. If a generated name is already in use, a numeric suffix such as
-`_2` is appended.
+Each executable passes the same `Gv` through its calls. The example builds
+`main_bp_sched_loop` for BP's local continuation and `main_ap_sched_loop` for
+the dependency that enters AP after `bp.start`. A block with only `entry:` uses
+the block name for its executable. If a generated name is already in use, a
+numeric suffix such as `_2` is appended.
 
 An entry block can end with `expect_result: Ok` or
 `expect_result: Err("message fragment")`. `Ok` expects normal completion.
@@ -105,6 +103,14 @@ Repeat the `requires`, `actions`, and `ensures` group for each branch, in priori
 Each condition section is a conjunction. An empty section is true.
 The first matching `requires` selects its branch. `ensures` checks the final state.
 An unmatched operation or a failed `ensures` raises an error.
+
+After a branch's `ensures` block, optionally add `nexthop: method()` at the same
+indentation as `ensures:`. The target is a zero-argument method on the same
+object. When a flow reaches the method, it follows the selected branch's
+`nexthop` after `ensures` succeeds and `exit` finishes. A branch without a
+`nexthop` ends the flow at that method. A cross-object dependency can continue
+from that method when the generated program names it as the boundary. Calls in
+`actions` execute one method and receive its declared result.
 
 Use `match(value, pattern)` in `requires` for `[]`, `(x:xs)`, `Nothing`, or
 `Just(x)`. Evaluate requirements in source order against the entry snapshot.

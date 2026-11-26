@@ -33,12 +33,14 @@ start() -> ():
 
         # notify other aps
         smp_started.notify()
+
         ()
     ensures:
         self.state == FlowState.Running
         self.inited == True
         smp_started.started == True
         init_proc.ref == init_ref
+    nexthop: sched_loop()
 
 publish_init(init_ref: Maybe<ProcRef>) -> ():
     requires:

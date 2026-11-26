@@ -15,15 +15,23 @@ ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
 class EntryCall:
     module: str
     binding: str
+    label: str
     arguments: list[str]
     returns_unit: bool
     uses_enums: bool
+    has_nexthop: bool
+
+
+@dataclass
+class FlowSegment:
+    call: EntryCall
+    boundary: str | None = None
 
 
 @dataclass
 class EntryProgram:
     contention_vector: str
-    calls: tuple[EntryCall, ...]
+    segments: tuple[FlowSegment, ...]
     result_check: str = ""
 
 
@@ -94,16 +102,17 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
     return EntryCall(
         module_name(spec.source),
         f"{target}_{method}",
+        f"{target}.{method}",
         [constant_expression(source, number, arg, enums, "Gv.") for arg in args],
         operation.result.name == "()",
         bool(enums),
+        operation.has_nexthop,
     )
 
 
 def flow_paths(source, flows, indentation, root, invocation, imports, objects):
     calls = {root: invocation}
-    children = {}
-    locations = {}
+    dependencies = {}
     for line in flows:
         flow = FLOW.fullmatch(line.text)
         if line.indent != indentation or not flow:
@@ -116,30 +125,64 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects):
             raise ValueError(f"{source}:{line.number}: entry cannot depend on another operation")
         if child in calls:
             raise ValueError(f"{source}:{line.number}: duplicate dependency for {'.'.join(child)}")
+        if child[0] == parent[0]:
+            raise ValueError(f"{source}:{line.number}: use nexthop between methods of the same object")
         calls[child] = resolve_entry_call(source, line.number, *child, "", imports, objects)
-        children.setdefault(parent, []).append(child)
-        locations[child] = line.number
+        dependencies[child] = parent, line.number
 
-    for parent, dependents in children.items():
-        if parent not in calls:
-            raise ValueError(
-                f"{source}:{locations[dependents[0]]}: {'.'.join(parent)} is not in the entry tree"
-            )
+    reachable = {}
+    for start in calls:
+        object_name, method = start
+        operations = objects[object_name].operations
+        methods = {}
+        pending = [method]
+        while pending:
+            name = pending.pop()
+            key = object_name, name
+            if key in methods:
+                continue
+            branches = operations[name].branches
+            methods[key] = any(branch.nexthop is None for branch in branches)
+            pending.extend(branch.nexthop.text for branch in branches if branch.nexthop)
+        reachable[start] = methods
 
-    paths = {root: (invocation,)}
+    children = {}
+    boundaries = {}
+    for child, (parent, number) in dependencies.items():
+        if parent in calls:
+            start = parent
+        else:
+            candidates = [start for start, methods in reachable.items() if parent in methods]
+            if len(candidates) != 1:
+                message = "has multiple flow entries" if candidates else "is not in the entry tree"
+                raise ValueError(f"{source}:{number}: {'.'.join(parent)} {message}")
+            start = candidates[0]
+        children.setdefault(start, []).append(child)
+        boundaries.setdefault(start, set()).add(parent)
+
+    paths = {root: ()}
     pending = [root]
     while pending:
-        parent = pending.pop()
-        for child in children.get(parent, ()):
-            paths[child] = (*paths[parent], calls[child])
+        start = pending.pop()
+        for child in children.get(start, ()):
+            parent, _ = dependencies[child]
+            segment = FlowSegment(calls[start], ".".join(parent))
+            paths[child] = (*paths[start], segment)
             pending.append(child)
 
-    for node in calls:
-        if node not in paths:
+    programs = []
+    for start, call in calls.items():
+        if start not in paths:
+            _, number = dependencies[start]
             raise ValueError(
-                f"{source}:{locations[node]}: dependency cycle disconnected from entry at {'.'.join(node)}"
+                f"{source}:{number}: dependency cycle disconnected from entry at {'.'.join(start)}"
             )
-    return [paths[node] for node in calls if node not in children]
+        stops = boundaries.get(start, set())
+        leaves = [key for key, terminal in reachable[start].items() if terminal and key not in stops]
+        if leaves or not stops:
+            leaf = leaves[0] if len(leaves) == 1 else start
+            programs.append(("_".join(leaf), (*paths[start], FlowSegment(call))))
+    return programs
 
 
 def entry_programs(source, lines, imports, objects):
@@ -178,11 +221,11 @@ def entry_programs(source, lines, imports, objects):
         paths = flow_paths(
             source, flows, indentation + 4, (target, method), invocation, imports, objects
         )
-        for path in paths:
+        for leaf, path in paths:
             program_name = name
             result_name = f"{target}.{method}({parameters})"
-            if len(path) > 1:
-                base = f"{name}_{path[-1].binding}"
+            if flows:
+                base = f"{name}_{leaf}"
                 program_name = base
                 suffix = 2
                 while program_name in targets or program_name in programs:
@@ -195,30 +238,49 @@ def entry_programs(source, lines, imports, objects):
 
 
 def translate_main(source, program):
+    def needs_step(segment):
+        return segment.call.has_nexthop and segment.boundary != segment.call.label
+
+    follow_hops = any(needs_step(segment) for segment in program.segments)
     imports = {}
-    for call in program.calls:
-        imports.setdefault(call.module, set()).add(call.binding)
+    for segment in program.segments:
+        call = segment.call
+        binding = f"{call.binding}'step" if needs_step(segment) else call.binding
+        imports.setdefault(call.module, set()).add(binding)
     qualified = "qualified " if len(imports) > 1 else ""
     operation_imports = "\n".join(
         f"import {qualified}{module} ({', '.join(sorted(bindings))})"
         for module, bindings in imports.items()
     )
     invocations = []
-    for call in program.calls:
-        invocation = f"{call.module}.{call.binding}" if qualified else call.binding
+    for segment in program.segments:
+        call = segment.call
+        binding = f"{call.binding}'step" if needs_step(segment) else call.binding
+        invocation = f"{call.module}.{binding}" if qualified else binding
         if call.arguments:
             arguments = " ".join(f"({argument})" for argument in call.arguments)
             invocation = f"({invocation} {arguments})"
+        if follow_hops:
+            label = haskell_string(call.label)
+            action = f"snd <$> {invocation}" if needs_step(segment) else f"Nothing <$ {invocation}"
+            boundary = "Nothing"
+            if segment.boundary is not None:
+                boundary = f"Just {haskell_string(segment.boundary)}"
+            invocation = f"(FlowStep {label} ({action}), {boundary})"
         invocations.append(invocation)
-    entry = invocations[0] if len(invocations) == 1 else f"({' >> '.join(invocations)})"
-    returns_unit = program.calls[-1].returns_unit
-    uses_enums = any(call.uses_enums for call in program.calls)
+    if follow_hops:
+        entry = f"(runFlow [{', '.join(invocations)}])"
+    else:
+        entry = invocations[0] if len(invocations) == 1 else f"({' >> '.join(invocations)})"
+    returns_unit = follow_hops or program.segments[-1].call.returns_unit
+    uses_enums = any(segment.call.uses_enums for segment in program.segments)
     return load_template("main").substitute(
         source=source.name,
         operation_imports=operation_imports,
         entry=entry,
         contention_vector=program.contention_vector,
         enum_import="import qualified Gv\n" if uses_enums else "",
+        flow_import="import OperationHooks (FlowStep(..), runFlow)\n" if follow_hops else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
         result_imports="ExpectedResult(..), checkResult" if program.result_check else "runEntry",

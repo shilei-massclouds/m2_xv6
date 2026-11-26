@@ -17,10 +17,12 @@ start_wait() -> ():
         self.state == FlowState.Running
     actions:
         self.poll_start()
+
         ()
     ensures:
         # The entry path runs bp.start before this check.
         self.state == FlowState.Running
+    nexthop: init_once()
 
 poll_start() -> ():
     requires:
@@ -57,12 +59,12 @@ init_once() -> ():
         # kvm.inithart();  // turn on paging
         # trap.inithart(); // install kernel trap vector
         # plic.inithart(); // ask PLIC for device interrupts
-
         self.inited = True
-        # Next hop: sched_loop
+
         ()
     ensures:
         self.inited == True
+    nexthop: sched_loop()
 
 # Entry
 sched_loop() -> ():

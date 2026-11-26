@@ -27,8 +27,6 @@ ap_startup:
     entry: bp.start()
     flows:
         scheduler_cases.ap_scheduled_init: ap.sched_loop
-        ap.init_once: ap.start_wait
-        ap.sched_loop: ap.init_once
         ap.start_wait: bp.start
     expect_result: Ok
 
