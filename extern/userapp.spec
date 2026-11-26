@@ -1,0 +1,9 @@
+
+run(tf: TrapFrame) -> TrapFrame:
+    requires:
+    actions:
+        # Todo: check tf returned from Kernel.
+        let ret_tf = TrapFrame()
+        # Todo: set ret_tf to construct exceptions/syscalls by reading config file.
+        ret_tf
+    ensures:

@@ -10,13 +10,56 @@ types:
 props:
     pid: Int = 0
     state: FlowState = FlowState.Creating
+    priv: Privilege = Privilege.Kernel
 
 start() -> ():
     requires:
         self.state == FlowState.Running
+        self.priv == Privilege.Kernel
     actions:
         SpinLock.release(self)
-        # Todo: do sth.
+        let first = first_proc_flag.check_and_off()
+        self.init_first(first)
+        # Todo: prepare for entering userland app.
+        let tf = TrapFrame()
         ()
     ensures:
-        CV == (0, 0, 1, 1)
+    nexthop: self.userret(tf)
+
+init_first(first: Bool) -> ():
+    requires:
+        first == True
+    actions:
+        # Todo: init first proc
+        self.kexec()
+    ensures:
+
+    requires:
+        first == False
+    actions:
+    ensures:
+
+userret(tf: TrapFrame) -> TrapFrame:
+    requires:
+        self.state == FlowState.Running
+        self.priv == Privilege.Kernel
+    actions:
+        # Todo: may set tf.a0 as result
+        self.priv = Privilege.User
+        tf
+    ensures:
+        self.state == FlowState.Running
+        self.priv == Privilege.User
+
+uservec(tf: TrapFrame) -> ():
+    requires:
+        self.state == FlowState.Running
+        self.priv == Privilege.User
+    actions:
+        self.priv = Privilege.Kernel
+        # Todo: handle usertrap
+        ()
+    ensures:
+        self.state == FlowState.Running
+        self.priv == Privilege.Kernel
+    nexthop: self.userret(tf)

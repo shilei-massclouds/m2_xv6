@@ -7,3 +7,6 @@ main:
         ap.start_wait: bp.start
         bp.curr_proc.start: bp.sched_loop
         ap.curr_proc.start: ap.sched_loop
+        userapp.run: bp.curr_proc.userret || ap.curr_proc.userret
+        bp.curr_proc.uservec: userapp.run 
+        ap.curr_proc.uservec: userapp.run
