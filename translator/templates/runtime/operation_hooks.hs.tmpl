@@ -43,20 +43,15 @@ selectFlow = modify' . activateFlow
 
 data FlowStep = FlowStep String (StateT Gv IO (Maybe FlowStep))
 
-runFlow :: Integer -> [(FlowStep, Maybe String)] -> StateT Gv IO ()
-runFlow limit = go Map.empty
+runFlow :: Integer -> FlowStep -> StateT Gv IO ()
+runFlow limit = go Map.empty . Just
   where
-    go _ [] = pure ()
-    go visits ((FlowStep name action, boundary) : rest)
+    go _ Nothing = pure ()
+    go visits (Just (FlowStep name action))
         | count >= limit =
             error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
         | otherwise = do
             next <- action
-            let updated = Map.insert name (count + 1) visits
-            if boundary == Just name
-                then go updated rest
-                else case next of
-                    Just step -> go updated ((step, boundary) : rest)
-                    Nothing -> pure ()
+            go (Map.insert name (count + 1) visits) next
       where
         count = Map.findWithDefault 0 name visits

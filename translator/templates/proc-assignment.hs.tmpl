@@ -1,0 +1,4 @@
+state $$ \gv ->
+    let self = Gv.currentProc gv
+        updated = $expression
+    in (updated, Gv.setCurrentProc (self {$field = $field_value}) gv)

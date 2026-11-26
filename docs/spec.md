@@ -19,16 +19,19 @@ main:
 `entry:` starts the execution path. A `nexthop` follows a method on the same
 object. Each row `A: B` in the optional `flows:` section specifies a cross-object
 dependency. Refer to methods of directly imported objects. The program for
-that dependency follows the current flow to `B`, completes `B`, then continues
-from `A`. Each destination takes zero arguments, and the root takes the
-arguments from `entry:`. Each destination has one dependency. Rows can refer to
-parents declared later in the section.
+that dependency follows the current flow to `B`, completes `B`, then passes its
+return value to the single parameter of `A`. A `()` result can also continue
+to a zero-argument method. The root takes the arguments from `entry:`.
+Use `A: B || C` to generate a path from each predecessor. Both predecessor
+results must match `A`'s signature. Rows can refer to parents declared later.
 
 Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
 by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`
 looks up the selected process through `proc_allocator.get` in the scheduler
 flow, then activates the process flow and calls `start`. An empty slot or a
-failed `start` precondition is an error.
+failed `start` precondition is an error. A subsequent `cpu.curr_proc` step on
+that path uses the same selected process. When BP and AP both lead to a shared
+step, each path continues through its own `curr_proc`.
 
 An optional `recursion_limit:` after `entry:` sets how many times each
 `object.method` can run as a flow step, including its first execution. It takes a
@@ -88,18 +91,30 @@ fields and one or more operations.
 Each operation takes zero or more typed arguments and has one return type.
 Use a Haskell type name, `()`, a list `[T]`, or an optional value `Maybe<T>`
 for each declared type. The optional `types` section before `props` declares
-enumerations and aliases. Refer to enum values as `FlowState.Running`, and use
+enumerations, aliases, and value records. Refer to enum values as `FlowState.Running`, and use
 a direct import to refer to a type declared in another specification. The file stem
 `proc` gives the object name `proc` and the record type `Proc`. A stem with
 underscores such as `run_q` gives the record type `RunQ`.
 Each singleton field needs a constant default for entry generation. For example,
 `name: String = "initial"` and `value: Int = 0` initialize a string and an integer.
 
+Declare a value record with `struct` under `types` and indent its fields:
+
+```text
+types:
+    struct Frame:
+        a0: Int = 0
+        a7: Int = 0
+```
+
+`Frame()` uses the field defaults. `Frame(3, 7)` supplies values in declaration
+order, and `tf.a0` reads a field. These records are passed as values.
+
 Place `instance: dynamic` after imports to declare a record type. For example,
 `Proc(pid, FlowState.Creating)` supplies values in field declaration order.
 When every field has a default, `Proc()` builds a record from those defaults.
-The `curr_proc` handoff calls a zero-argument method on the selected `Proc`.
-The method can read the selected record through `self`. The default
+The `curr_proc` handoff calls a method on the selected `Proc`. Its methods read
+the active slot through `self` and write field assignments back to that slot. The default
 `instance: singleton` creates a field in `Gv` and supports operations on that
 instance.
 
@@ -116,9 +131,10 @@ Each condition section is a conjunction. An empty section is true.
 The first matching `requires` selects its branch. `ensures` checks the final state.
 An unmatched operation or a failed `ensures` raises an error.
 
-After a branch's `ensures` block, optionally add `nexthop: method()` at the same
-indentation as `ensures:`. The target is a zero-argument method on the same
-object. When a flow reaches the method, it follows the selected branch's
+After a branch's `ensures` block, optionally add `nexthop: self.method(args)` at
+the same indentation as `ensures:`. `nexthop: method(args)` is equivalent.
+The arguments can refer to local values in the selected branch. The target is
+a method on the same object. When a flow reaches the method, it follows the selected branch's
 `nexthop` after `ensures` succeeds and `exit` finishes. A branch without a
 `nexthop` ends the flow at that method. A cross-object dependency can continue
 from that method when the generated program names it as the boundary. Calls in

@@ -90,6 +90,10 @@ def constant_expression(source, number, value, enums, qualifier=""):
     return "".join(pieces)
 
 
+def struct_prefix(name):
+    return name[0].lower() + name[1:]
+
+
 def render_operation(spec, operation, state_imports, qualified_imports, objects):
     source = spec.source
     fields = spec.fields
@@ -97,6 +101,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
     dynamic = spec.instance == "dynamic"
+    active_proc = dynamic and object_name == "proc"
     visibility = operation.visibility or spec.visibility or "FULLSCOPE_CV"
     qualified_imports.add("Runtime.Contention")
     guards = []
@@ -114,9 +119,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     own_module = module_name(source)
     imported_types = {module_name(item.source) for item in scope} | enums.keys()
     imported_types.update(alias for item in scope for alias in item.aliases)
-    dynamic_types = {
-        module_name(item.source): item for item in scope if item.instance == "dynamic"
+    value_records = {
+        module_name(item.source): (item.source.stem, item.fields)
+        for item in scope if item.instance == "dynamic"
     }
+    for item in scope:
+        value_records.update({name: (struct_prefix(name), fields) for name, fields in item.structs.items()})
+    imported_types.update(value_records)
 
     local_names = {
         "gv",
@@ -131,6 +140,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         "withOperation",
         "otherwise",
         "error",
+        "hops",
     }
     if dynamic:
         local_names.add("receiver")
@@ -146,6 +156,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     object_field = f"Gv.{source.stem}"
 
     def self_at(gv):
+        if active_proc:
+            return f"(Gv.currentProc {gv})"
         return "receiver" if dynamic else f"({object_field} {gv})"
 
     def type_reference(type_name):
@@ -209,7 +221,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 target = token["object"]
                 is_call = has_postfix("(")
                 if target in bindings and not is_call:
-                    owners = [item.source.stem for item in dynamic_types.values() if field in item.fields]
+                    kind = operation.arguments.get(target)
+                    candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
+                    owners = [prefix for prefix, members in candidates if field in members]
                     if len(owners) != 1:
                         fail(f"{text} needs a field of an unambiguous imported dynamic type")
                     text = f"(Gv.{owners[0]}_{field} {bindings[target]})"
@@ -246,7 +260,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                         else:
                             fail(f"{text} is only allowed in a snapshot expression")
                         text = f"(Gv.{target}_{field} {owner})"
-                    reads_state |= target_spec.instance == "singleton"
+                    reads_state |= target_spec.instance == "singleton" or active_proc
                 qualified_imports.add("Gv")
                 if has_postfix("["):
                     index = take_postfix("[", "]").strip()
@@ -258,18 +272,18 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             elif token["enum"]:
                 qualified_imports.add("Gv")
                 text = f"Gv.{enum_constructor(source, line.number, token, enums)}"
-            elif identifier in dynamic_types:
+            elif identifier in value_records:
                 qualified_imports.add("Gv")
                 text = f"Gv.{identifier}"
                 if has_postfix("("):
                     args = argument_code()
-                    constructor = dynamic_types[identifier]
-                    if not args and constructor.fields:
-                        if any(field.default is None for field in constructor.fields.values()):
+                    _, members = value_records[identifier]
+                    if not args and members:
+                        if any(field.default is None for field in members.values()):
                             fail(f"{identifier}() needs defaults for all fields")
                         text = f"Gv.default{identifier}"
-                    elif len(args) != len(constructor.fields):
-                        fail(f"{identifier} expects {len(constructor.fields)} fields")
+                    elif len(args) != len(members):
+                        fail(f"{identifier} expects {len(members)} fields")
                     elif args:
                         text = "(" + " ".join([text, *args]) + ")"
             elif identifier in LIST_FUNCTIONS:
@@ -362,7 +376,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     def render_action(line):
         assignment = ASSIGNMENT.fullmatch(line.text)
         if assignment:
-            if dynamic:
+            if dynamic and not active_proc:
                 raise ValueError(f"{source}:{line.number}: dynamic methods can only read self")
             field, index, value = assignment.groups()
             if field not in fields:
@@ -383,7 +397,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                         index=position, expression=rendered,
                     )
                 field_value = f"Runtime.List.replaceAt ({position}) updated ({selector} self)"
-            return load_template("assignment", fragment=True).substitute(
+            return load_template("proc-assignment" if active_proc else "assignment", fragment=True).substitute(
                 object_field=object_field,
                 field=selector,
                 field_value=field_value,
@@ -425,23 +439,25 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 raise ValueError(
                     f"{source}:{line.number}: object {target} needs a direct import"
                 )
-            if objects[target].instance != "singleton":
+            if objects[target].instance != "singleton" and not (target == object_name and active_proc):
                 raise ValueError(f"{source}:{line.number}: {target} has no singleton instance")
             target_module = module_name(target_source)
             qualified_imports.add(target_module)
             args = call_arguments(source, line.number, parameters)
-            rendered_args = [
-                expression(line, arg, "receiver" if dynamic else "self") for arg in args
-            ]
+            method_signature = objects[target].operations.get(method)
+            if method_signature is None or len(args) != len(method_signature.arguments):
+                raise ValueError(f"{source}:{line.number}: {target}.{method} does not match the call")
+            rendered_args = [expression(line, arg, "self" if active_proc or not dynamic else "receiver") for arg in args]
             invocation = " ".join(
                 [
-                    f"{target_module}.{target}_{method}",
+                    f"{target}_{method}" if target == object_name else f"{target_module}.{target}_{method}",
                     *(f"({arg})" for arg, _ in rendered_args),
                 ]
             )
             if any(reads_self for _, reads_self in rendered_args):
                 state_imports.add("gets")
-                return rf"gets {object_field} >>= \self -> {invocation}"
+                getter = "Gv.currentProc" if active_proc else object_field
+                return rf"gets {getter} >>= \self -> {invocation}"
             return invocation
 
         value, reads_self = expression(line, line.text, self_at("gv"))
@@ -488,7 +504,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             f" {bindings[name]}" for name in bindings if name not in arguments
         )
 
-        if not branch.actions:
+        if not branch.actions and (operation.query or operation.result.name != "()"):
             raise ValueError(f"{source}: {label} branch {index} needs an action")
         if operation.query:
             line = branch.actions[0]
@@ -516,23 +532,22 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 actions.append(f"{bind(line, local[1])} <- {value}")
             else:
                 actions.append(f"_ <- {render_action(line)}")
-        last = branch.actions[-1]
+        last = branch.actions[-1] if branch.actions else Line(0, 8, "()")
         if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
         last_action = render_action(last)
         branch_result = "result"
+        hop_snapshot = False
         if has_nexthop:
             hop = "Nothing"
             if branch.nexthop is not None:
-                qualified_imports.add("OperationHooks")
-                target = branch.nexthop.text
-                target_name = f"{object_name}_{target}"
-                target_label = haskell_string(f"{object_name}.{target}")
-                if spec.operations[target].has_nexthop:
-                    target_action = f"snd <$> {target_name}'step"
-                else:
-                    target_action = f"Nothing <$ {target_name}"
-                hop = f"Just (OperationHooks.FlowStep {target_label} ({target_action}))"
+                target = branch.nexthop
+                args = []
+                for arg in target.arguments:
+                    code, reads = contract_expression(Line(target.number, 4, arg), arg, "after")
+                    args.append(f"({code})")
+                    hop_snapshot |= reads
+                hop = f"Just (hopTo_{target.method} hops{''.join(' ' + arg for arg in args)})"
             branch_result = f"(result, {hop})"
         ensures_definition = ""
         if branch.ensures:
@@ -541,9 +556,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             condition = f"ensures{index}" + "".join(
                 f" {bindings[name]}" for name in bindings if name not in arguments
             )
+            if reads_after or hop_snapshot:
+                state_imports.add("get")
+                actions.append("after <- get")
             if reads_after:
                 condition += " after"
-                actions.append("after <- get")
             actions.extend(declarations)
             ensures_definition = f"{condition} = {ensures}\n        "
             actions.append(
@@ -552,7 +569,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 )
             )
         elif has_nexthop:
-            actions.extend([f"result <- {last_action}", f"pure {branch_result}"])
+            actions.append(f"result <- {last_action}")
+            if hop_snapshot:
+                state_imports.add("get")
+                actions.append("after <- get")
+            actions.append(f"pure {branch_result}")
         else:
             actions.append(last_action)
         action_body = "\n".join(actions)
@@ -602,7 +623,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
 
     argument_types = [kind.render(type_reference) for kind in operation.arguments.values()]
     binding_args = list(arguments.values())
-    if dynamic:
+    if dynamic and not active_proc:
         argument_types.insert(0, own_module)
         binding_args.insert(0, "receiver")
     result_type = operation.result.render(type_reference)
@@ -614,8 +635,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     if has_nexthop:
         exports = f"{name}, {step_name}"
         signature = " -> ".join([
-            *argument_types, f"StateT Gv IO ({result_type}, Maybe OperationHooks.FlowStep)"
+            "HopHandlers", *argument_types, f"StateT Gv IO ({result_type}, Maybe OperationHooks.FlowStep)"
         ])
+        qualified_imports.add("OperationHooks")
         wrapper = load_template("flow-operation", fragment=True).substitute(
             name=name, signature=public_signature, args=binding_args, step=step_name
         ) + "\n\n"
@@ -629,7 +651,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         wrapper + load_template("operation", fragment=True).substitute(
             name=step_name if has_nexthop else name,
             signature=signature,
-            binding=(step_name if has_nexthop else name) + binding_args,
+            binding=(step_name + " hops" if has_nexthop else name) + binding_args,
             object_name=object_name,
             operation_name=operation.name,
             hook="withFlowOperation" if dynamic else "withOperation",
@@ -640,6 +662,40 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             ),
             body=body,
         ) + query_code,
+    )
+
+
+def render_hop_handlers(spec, qualified_imports, type_names):
+    targets = dict.fromkeys(
+        branch.nexthop.method
+        for operation in spec.operations.values()
+        for branch in operation.branches
+        if branch.nexthop
+    )
+    if not targets:
+        return ""
+    qualified_imports.update(("Gv", "OperationHooks"))
+    own_name = spec.source.stem
+    fields = []
+    defaults = []
+    for name in targets:
+        operation = spec.operations[name]
+        args = [f"arg{index}" for index in range(len(operation.arguments))]
+        def resolve(type_name):
+            return f"Gv.{type_name}" if type_name in type_names else type_name
+
+        types = [kind.render(resolve) for kind in operation.arguments.values()]
+        fields.append(f"hopTo_{name} :: " + " -> ".join([*types, "OperationHooks.FlowStep"]))
+        binding = f"{own_name}_{name}"
+        invocation = (
+            "snd <$> " + " ".join([binding + "'step", "hops", *args])
+            if operation.has_nexthop else "Nothing <$ " + " ".join([binding, *args])
+        )
+        callback = ("\\" + " ".join(args) + " -> ") if args else ""
+        label = haskell_string(f"{own_name}.{name}")
+        defaults.append(f"hopTo_{name} = {callback}OperationHooks.FlowStep {label} ({invocation})")
+    return load_template("hop-handlers", fragment=True).substitute(
+        fields="\n    , ".join(fields), defaults="\n        , ".join(defaults)
     )
 
 
@@ -658,6 +714,17 @@ def translate(spec, objects=None):
         render_operation(spec, operation, state_imports, qualified_imports, objects)
         for operation in spec.operations.values()
     ]
+    scope = visible_specs(spec, objects)
+    type_names = {
+        name for item in scope
+        for name in [module_name(item.source), *item.aliases, *item.enums, *item.structs]
+    }
+    hops = render_hop_handlers(spec, qualified_imports, type_names)
+    exports = [name for name, _, _ in rendered]
+    code = [snippet for _, _, snippet in rendered]
+    if hops:
+        exports.extend(("HopHandlers(..)", "followHops"))
+        code.append(hops)
     return load_template("object").substitute(
         pragma="{-# LANGUAGE MultiWayIf #-}\n\n"
         if any(guarded for _, guarded, _ in rendered)
@@ -665,14 +732,14 @@ def translate(spec, objects=None):
         source=spec.source.name,
         module=module,
         type_exports=type_exports,
-        exports=", ".join(name for name, _, _ in rendered),
+        exports=", ".join(exports),
         operation_hook="withFlowOperation" if spec.instance == "dynamic" else "withOperation",
         state_imports=", ".join(sorted(state_imports)),
         qualified_imports="".join(
             f"\nimport qualified {name}"
             for name in sorted(qualified_imports - {module})
         ),
-        operations="\n\n".join(code for _, _, code in rendered),
+        operations="\n\n".join(code),
     )
 
 
@@ -695,11 +762,11 @@ def translate_global(source, specs):
     constructors = {"Gv", "EntryFlow", "ObjectFlow", "InstanceFlow"}
     for spec in specs.values():
         module = module_name(spec.source)
-        for name in [module, *spec.enums, *spec.aliases]:
+        for name in [module, *spec.enums, *spec.aliases, *spec.structs]:
             if name in type_owners:
                 raise ValueError(f"{spec.source}: duplicate generated type {name} from {type_owners[name]}")
             type_owners[name] = spec.source
-        constructors.add(module)
+        constructors.update([module, *spec.structs])
     for spec in specs.values():
         for name, variants in spec.enums.items():
             variants = [name + variant for variant in variants]
@@ -743,6 +810,21 @@ def translate_global(source, specs):
             objects.append(load_template("type-alias", fragment=True).substitute(
                 name=alias, target=kind.render(resolve)
             ))
+        for struct, members in spec.structs.items():
+            prefix = struct_prefix(struct)
+            objects.append(record(struct, [
+                (f"{prefix}_{field}", member.kind.render(resolve))
+                for field, member in members.items()
+            ], "Eq, Show"))
+            if members and all(member.default is not None for member in members.values()):
+                struct_defaults = ", ".join(
+                    f"{prefix}_{field} = " + constant_expression(
+                        spec.source, member.number, member.default, enums
+                    ) for field, member in members.items()
+                )
+                objects.append(load_template("default-record", fragment=True).substitute(
+                    name=struct, initializer=f"{struct} {{{struct_defaults}}}"
+                ))
         for field_name, field in spec.fields.items():
             selector = f"{name}_{field_name}"
             fields.append((selector, field.kind.render(resolve)))
@@ -764,6 +846,7 @@ def translate_global(source, specs):
             continue
         globals_fields.append((name, module))
         initial_objects.append(f"    , {name} = {initializer}")
+    has_proc_state = {"proc", "proc_allocator"} <= specs.keys()
     return load_template("gv").substitute(
         sources=", ".join(
             relpath(spec.source, source.parent) for spec in specs.values()
@@ -773,4 +856,6 @@ def translate_global(source, specs):
         flow_initializers="".join(flow_initializers),
         global_record=record("Gv", globals_fields, "Show"),
         initial_objects="\n".join(initial_objects),
+        proc_import="import Runtime.List (replaceAt)\n" if has_proc_state else "",
+        proc_state="\n" + load_template("proc-state").template if has_proc_state else "",
     )

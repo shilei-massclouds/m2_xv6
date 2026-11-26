@@ -8,6 +8,7 @@ IDENTIFIER = r"[a-z_][A-Za-z0-9_]*"
 TYPE_NAME = r"[A-Z][A-Za-z0-9_]*"
 ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*({TYPE_NAME}(?:\s*\|\s*{TYPE_NAME})*)")
 TYPE_ALIAS = re.compile(rf"type\s+({TYPE_NAME})\s*=\s*(.+)")
+STRUCT = re.compile(rf"struct\s+({TYPE_NAME}):")
 INSTANCE = re.compile(r"instance:\s*(singleton|dynamic)")
 DECLARATION = re.compile(rf"({IDENTIFIER}):\s*(.+)")
 FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
@@ -15,7 +16,7 @@ IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"(?:(query)\s+)?({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
-NEXT_HOP = re.compile(rf"nexthop:\s*({IDENTIFIER})\(\s*\)")
+NEXT_HOP = re.compile(rf"nexthop:\s*(?:self\.)?({IDENTIFIER})\((.*)\)")
 VISIBILITIES = {
     "FULLSCOPE_CV": "fullScopeCV",
     "CPUSCOPE_CV": "cpuScopeCV",
@@ -65,11 +66,18 @@ class Line:
 
 
 @dataclass
+class NextHop:
+    method: str
+    arguments: list[str]
+    number: int
+
+
+@dataclass
 class Branch:
     requires: list[Line]
     actions: list[Line]
     ensures: list[Line]
-    nexthop: Line | None = None
+    nexthop: NextHop | None = None
 
 
 @dataclass
@@ -105,6 +113,7 @@ class ObjectSpec:
     guards: list[Line]
     enums: dict[str, list[str]]
     aliases: dict[str, SpecType]
+    structs: dict[str, dict[str, Field]]
     fields: dict[str, Field]
     operations: dict[str, Operation]
 
@@ -226,11 +235,13 @@ def parse_spec(source):
         index += 1
         return match, line.number
 
-    def section(header, indentation=4):
+    def section(header, indentation=4, *, nested=False):
         nonlocal index
         take(indentation, re.compile(header), header)
         start = index
-        while index < len(lines) and lines[index].indent == indentation + 4:
+        while index < len(lines) and lines[index].indent > indentation:
+            if not nested and lines[index].indent != indentation + 4:
+                break
             index += 1
         return lines[start:index]
 
@@ -240,10 +251,10 @@ def parse_spec(source):
         ensures = section("ensures:")
         hop = None
         if index < len(lines) and lines[index].indent == 4 and lines[index].text.startswith("nexthop:"):
-            target, number = take(4, NEXT_HOP, "nexthop: method() on the same object")
+            target, number = take(4, NEXT_HOP, "nexthop: method(...) on the same object")
             if query:
                 raise ValueError(f"{source}:{number}: a query cannot declare a nexthop")
-            hop = Line(number, 4, target[1])
+            hop = NextHop(target[1], call_arguments(source, number, target[2]), number)
         return Branch(requires, actions, ensures, hop)
 
     def metadata(indentation, headings):
@@ -272,7 +283,7 @@ def parse_spec(source):
             elif heading in headings:
                 if heading in sections:
                     raise ValueError(f"{source}:{line.number}: duplicate {heading}:")
-                sections[heading] = section(f"{heading}:", indentation)
+                sections[heading] = section(f"{heading}:", indentation, nested=heading == "types")
             else:
                 break
         return visibility, sections
@@ -297,32 +308,50 @@ def parse_spec(source):
         initial_cv = ([int(value) for value in parsed[0]], list(parsed[1]))
     enums = {}
     aliases = {}
-    for line in object_sections.get("types", []):
-        alias = TYPE_ALIAS.fullmatch(line.text)
-        if alias:
-            name, kind = alias.groups()
-            if name in enums or name in aliases:
-                raise ValueError(f"{source}:{line.number}: duplicate type {name}")
-            aliases[name] = parse_type(source, line.number, kind)
-            continue
-        declaration = ENUM.fullmatch(line.text)
+    structs = {}
+
+    def add_field(fields, line):
+        declaration = FIELD_DECLARATION.fullmatch(line.text)
         if not declaration:
-            raise ValueError(f"{source}:{line.number}: expected an enum or type alias")
-        name, variants = declaration.groups()
-        values = [value.strip() for value in variants.split("|")]
-        if name in enums or name in aliases or len(values) != len(set(values)):
-            raise ValueError(f"{source}:{line.number}: duplicate enum or variant in {name}")
-        enums[name] = values
+            raise ValueError(f"{source}:{line.number}: expected a field declaration (name: Type = value)")
+        name, type_name, default = declaration.groups()
+        if name in fields:
+            raise ValueError(f"{source}:{line.number}: duplicate field {name}")
+        fields[name] = Field(parse_type(source, line.number, type_name), default, line.number)
+
+    type_lines = iter(object_sections.get("types", []))
+    line = next(type_lines, None)
+    while line is not None:
+        enum = ENUM.fullmatch(line.text)
+        alias = TYPE_ALIAS.fullmatch(line.text)
+        struct = STRUCT.fullmatch(line.text)
+        declaration = enum or alias or struct
+        if line.indent != 4 or not declaration:
+            raise ValueError(f"{source}:{line.number}: expected an indented enum, struct or type alias")
+        name = declaration[1]
+        if name in enums or name in aliases or name in structs:
+            raise ValueError(f"{source}:{line.number}: duplicate type {name}")
+        if enum:
+            variants = [value.strip() for value in enum[2].split("|")]
+            if len(variants) != len(set(variants)):
+                raise ValueError(f"{source}:{line.number}: duplicate variant in {name}")
+            enums[name] = variants
+        elif alias:
+            aliases[name] = parse_type(source, line.number, alias[2])
+        else:
+            fields = structs[name] = {}
+            line = next(type_lines, None)
+            while line is not None and line.indent == 8:
+                add_field(fields, line)
+                line = next(type_lines, None)
+            continue
+        line = next(type_lines, None)
+
     take(0, re.compile("props:"), "props:")
     fields = {}
     while index < len(lines) and lines[index].indent == 4:
-        field, number = take(
-            4, FIELD_DECLARATION, "a field declaration (name: Type = value)"
-        )
-        name, type_name, default = field.groups()
-        if name in fields:
-            raise ValueError(f"{source}:{number}: duplicate field {name}")
-        fields[name] = Field(parse_type(source, number, type_name), default, number)
+        add_field(fields, lines[index])
+        index += 1
     operations = {}
     if instance == "dynamic" and (object_visibility is not None or "guards" in object_sections):
         raise ValueError(f"{source}: object visibility and guards require a singleton instance")
@@ -359,8 +388,8 @@ def parse_spec(source):
         branches = [branch(query)]
         while index < len(lines) and lines[index].indent == 4:
             branches.append(branch(query))
-        if instance == "dynamic" and (query or any(arm.nexthop for arm in branches)):
-            raise ValueError(f"{source}:{number}: dynamic methods do not support query or nexthop")
+        if instance == "dynamic" and query:
+            raise ValueError(f"{source}:{number}: dynamic methods do not support query")
         operations[name] = Operation(
             name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,
@@ -372,10 +401,10 @@ def parse_spec(source):
             hop = arm.nexthop
             if hop is None:
                 continue
-            target = operations.get(hop.text)
-            if target is None or target.arguments:
+            target = operations.get(hop.method)
+            if target is None or len(target.arguments) != len(hop.arguments):
                 raise ValueError(
-                    f"{source}:{hop.number}: nexthop {hop.text} requires a zero-argument method on the same object"
+                    f"{source}:{hop.number}: nexthop {hop.method} must match a method on the same object"
                 )
     return ObjectSpec(
         source,
@@ -386,6 +415,7 @@ def parse_spec(source):
         object_sections.get("guards", []),
         enums,
         aliases,
+        structs,
         fields,
         operations,
     )

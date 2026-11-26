@@ -1,3 +1,5 @@
+import ../kernel/first_proc_flag.spec
+
 instance: dynamic
 
 initial_cv:
@@ -6,6 +8,16 @@ initial_cv:
 
 types:
     enum FlowState = Creating | Runnable | Running | BusyCheck | WFI | Switched
+    enum Privilege = Kernel | User
+    struct TrapFrame:
+        a0: Int = 0
+        a1: Int = 0
+        a2: Int = 0
+        a3: Int = 0
+        a4: Int = 0
+        a5: Int = 0
+        a6: Int = 0
+        a7: Int = 0
 
 props:
     pid: Int = 0
@@ -37,6 +49,13 @@ init_first(first: Bool) -> ():
     requires:
         first == False
     actions:
+    ensures:
+
+kexec() -> ():
+    requires:
+    actions:
+        # Todo: load the initial user program.
+        ()
     ensures:
 
 userret(tf: TrapFrame) -> TrapFrame:

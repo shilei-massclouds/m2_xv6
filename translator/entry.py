@@ -3,14 +3,16 @@
 import re
 from dataclasses import dataclass
 from json import loads
+from textwrap import indent
 
 from .haskell import constant_expression, haskell_string, load_template
 from .spec import (
-    IDENTIFIER, METHOD_NAME, OBJECT_CALL, STRING, SpecType,
+    IDENTIFIER, OBJECT_CALL, STRING, SpecType,
     call_arguments, module_name, visible_enums,
 )
 
-FLOW = re.compile(rf"({IDENTIFIER})(\.curr_proc)?\.({IDENTIFIER}):\s*{METHOD_NAME}")
+FLOW_METHOD = rf"{IDENTIFIER}(?:\.curr_proc)?\.{IDENTIFIER}"
+FLOW = re.compile(rf"({FLOW_METHOD}):\s*(.+)")
 ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
 
 
@@ -20,7 +22,8 @@ class EntryCall:
     binding: str
     label: str
     arguments: list[str]
-    returns_unit: bool
+    parameter_types: tuple[SpecType, ...]
+    result: SpecType
     uses_enums: bool
     has_nexthop: bool
     current_proc_cpu: str | None = None
@@ -30,7 +33,8 @@ class EntryCall:
 @dataclass
 class FlowSegment:
     call: EntryCall
-    boundary: str | None = None
+    boundary: EntryCall | None = None
+    select_proc: bool = False
 
 
 @dataclass
@@ -100,8 +104,8 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
         raise ValueError(
             f"{source}:{number}: unknown entry operation {target}.{method}"
         )
-    args = call_arguments(source, number, parameters)
-    if len(args) != len(operation.arguments):
+    args = [] if parameters is None else call_arguments(source, number, parameters)
+    if parameters is not None and len(args) != len(operation.arguments):
         raise ValueError(
             f"{source}:{number}: {target}.{method} expects {len(operation.arguments)} arguments"
         )
@@ -111,35 +115,35 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
         f"{target}_{method}",
         f"{target}.{method}",
         [constant_expression(source, number, arg, enums, "Gv.") for arg in args],
-        operation.result.name == "()",
+        tuple(operation.arguments.values()),
+        operation.result,
         bool(enums),
         operation.has_nexthop,
         flow_name=target if spec.initial_cv is not None else None,
     )
 
 
-def resolve_current_proc_call(source, number, cpu, method, parent, imports, objects):
-    if cpu != parent:
-        raise ValueError(f"{source}:{number}: {cpu}.curr_proc must follow a method on {cpu}")
-    if cpu not in imports:
-        raise ValueError(f"{source}:{number}: entry object {cpu} needs a direct import")
-    cpu_spec = objects[cpu]
-    field = cpu_spec.fields.get("curr_proc")
-    if (
-        cpu_spec.instance != "singleton"
-        or field is None
-        or field.kind != SpecType("Maybe", SpecType("ProcRef"))
-    ):
-        raise ValueError(f"{source}:{number}: {cpu}.curr_proc must be Maybe<ProcRef>")
-    if "proc" not in cpu_spec.imports or "proc_allocator" not in cpu_spec.imports:
-        raise ValueError(f"{source}:{number}: {cpu} must import proc and proc_allocator")
+def resolve_flow_call(source, number, label, imports, objects):
+    parts = label.split(".")
+    owner, method = parts[0], parts[-1]
+    if len(parts) == 2:
+        return resolve_entry_call(source, number, owner, method, None, imports, objects)
+    if owner not in imports:
+        raise ValueError(f"{source}:{number}: entry object {owner} needs a direct import")
+    cpu = objects[owner]
+    field = cpu.fields.get("curr_proc")
+    if cpu.instance != "singleton" or field is None or field.kind != SpecType("Maybe", SpecType("ProcRef")):
+        raise ValueError(f"{source}:{number}: {owner}.curr_proc must be Maybe<ProcRef>")
+    if "proc" not in cpu.imports or "proc_allocator" not in cpu.imports:
+        raise ValueError(f"{source}:{number}: {owner} must import proc and proc_allocator")
     proc = objects["proc"]
     operation = proc.operations.get(method)
-    if proc.instance != "dynamic" or operation is None or operation.arguments:
-        raise ValueError(f"{source}:{number}: expected a zero-argument method on a dynamic Proc")
+    if proc.instance != "dynamic" or operation is None:
+        raise ValueError(f"{source}:{number}: expected a method on a dynamic Proc")
     return EntryCall(
-        module_name(proc.source), f"proc_{method}", f"{cpu}.curr_proc.{method}",
-        [], True, False, False, current_proc_cpu=cpu,
+        module_name(proc.source), f"proc_{method}", label, [],
+        tuple(operation.arguments.values()), operation.result, False, operation.has_nexthop,
+        current_proc_cpu=owner,
     )
 
 
@@ -149,83 +153,108 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects):
     for line in flows:
         flow = FLOW.fullmatch(line.text)
         if line.indent != indentation or not flow:
-            raise ValueError(
-                f"{source}:{line.number}: expected an indented object.operation or "
-                "cpu.curr_proc.operation with an object.operation dependency"
-            )
-        target, current_proc, method = flow[1], flow[2], flow[3]
-        child = target + (current_proc or ""), method
-        parent = flow[4], flow[5]
-        if child == root:
-            raise ValueError(f"{source}:{line.number}: entry cannot depend on another operation")
+            raise ValueError(f"{source}:{line.number}: expected a flow dependency A: B")
+        child, parents = flow.groups()
+        parents = [parent.strip() for parent in parents.split("||")]
+        if not all(re.fullmatch(FLOW_METHOD, parent) for parent in parents):
+            raise ValueError(f"{source}:{line.number}: expected method names as flow predecessors")
+        if len(set(parents)) != len(parents):
+            raise ValueError(f"{source}:{line.number}: duplicate predecessor for {child}")
         if child in calls:
-            raise ValueError(f"{source}:{line.number}: duplicate dependency for {'.'.join(child)}")
-        if current_proc:
-            calls[child] = resolve_current_proc_call(
-                source, line.number, target, method, parent[0], imports, objects,
-            )
-        elif child[0] == parent[0]:
-            raise ValueError(f"{source}:{line.number}: use nexthop between methods of the same object")
-        else:
-            calls[child] = resolve_entry_call(source, line.number, *child, "", imports, objects)
-        dependencies[child] = parent, line.number
+            raise ValueError(f"{source}:{line.number}: duplicate dependency or entry for {child}")
+        calls[child] = resolve_flow_call(source, line.number, child, imports, objects)
+        dependencies[child] = parents, line.number
 
     reachable = {}
     for start, call in calls.items():
-        if call.current_proc_cpu:
-            reachable[start] = {start: True}
-            continue
-        object_name, method = start
-        operations = objects[object_name].operations
+        prefix, method = start.rsplit(".", 1)
+        spec = objects["proc" if call.current_proc_cpu else prefix]
         methods = {}
         pending = [method]
         while pending:
             name = pending.pop()
-            key = object_name, name
+            key = f"{prefix}.{name}"
             if key in methods:
                 continue
-            branches = operations[name].branches
+            branches = spec.operations[name].branches
             methods[key] = any(branch.nexthop is None for branch in branches)
-            pending.extend(branch.nexthop.text for branch in branches if branch.nexthop)
+            pending.extend(branch.nexthop.method for branch in branches if branch.nexthop)
         reachable[start] = methods
 
-    children = {}
-    boundaries = {}
-    for child, (parent, number) in dependencies.items():
-        if parent in calls:
-            start = parent
-        else:
-            candidates = [start for start, methods in reachable.items() if parent in methods]
+    aliases = {name: kind for spec in objects.values() for name, kind in spec.aliases.items()}
+
+    def canonical(kind, seen=frozenset()):
+        if kind.element is not None:
+            return SpecType(kind.name, canonical(kind.element, seen))
+        if kind.name in aliases and kind.name not in seen:
+            return canonical(aliases[kind.name], seen | {kind.name})
+        return kind
+
+    children = {start: [] for start in calls}
+
+    def explicitly_follows(start, predecessor):
+        pending = [start]
+        seen = set()
+        while pending:
+            method = pending.pop()
+            if method == predecessor:
+                return True
+            if method not in seen and method in dependencies:
+                seen.add(method)
+                pending.extend(dependencies[method][0])
+        return False
+
+    for child, (parents, number) in dependencies.items():
+        for parent in parents:
+            if child.rsplit(".", 1)[0] == parent.rsplit(".", 1)[0]:
+                raise ValueError(f"{source}:{number}: use nexthop between methods of the same object")
+            candidates = [parent] if parent in calls else [
+                start for start, methods in reachable.items() if parent in methods
+            ]
+            # A continuation after this child can visit the same boundary again.
+            if len(candidates) > 1:
+                candidates = [start for start in candidates if not explicitly_follows(start, child)]
             if len(candidates) != 1:
                 message = "has multiple flow entries" if candidates else "is not in the entry tree"
-                raise ValueError(f"{source}:{number}: {'.'.join(parent)} {message}")
-            start = candidates[0]
-        children.setdefault(start, []).append(child)
-        boundaries.setdefault(start, set()).add(parent)
-
-    paths = {root: ()}
-    pending = [root]
-    while pending:
-        start = pending.pop()
-        for child in children.get(start, ()):
-            parent, _ = dependencies[child]
-            segment = FlowSegment(calls[start], ".".join(parent))
-            paths[child] = (*paths[start], segment)
-            pending.append(child)
+                raise ValueError(f"{source}:{number}: {parent} {message}")
+            boundary = calls.get(parent) or resolve_flow_call(source, number, parent, imports, objects)
+            result = canonical(boundary.result)
+            parameters = tuple(map(canonical, calls[child].parameter_types))
+            if parameters != (result,) and not (not parameters and result.name == "()"):
+                expected = boundary.result.render(str)
+                raise ValueError(f"{source}:{number}: {child} cannot receive {expected} from {parent}")
+            children[candidates[0]].append((child, boundary, number))
 
     programs = []
-    for start, call in calls.items():
-        if start not in paths:
-            _, number = dependencies[start]
-            raise ValueError(
-                f"{source}:{number}: dependency cycle disconnected from entry at {'.'.join(start)}"
-            )
-        stops = boundaries.get(start, set())
+    visited_edges = set()
+    edges = {(child, parent) for child, (parents, _) in dependencies.items() for parent in parents}
+    pending = [(root, (), None, False, frozenset())]
+    while pending:
+        start, path, cpu, select_proc, ancestors = pending.pop()
+        call = calls[start]
+        stops = set()
+        for child, boundary, number in children[start]:
+            next_cpu = calls[child].current_proc_cpu
+            if next_cpu and cpu and next_cpu != cpu:
+                continue
+            if next_cpu and not cpu and boundary.label.rsplit(".", 1)[0] != next_cpu:
+                raise ValueError(f"{source}:{number}: {child} needs a preceding handoff from {next_cpu}")
+            if child == start or child in ancestors:
+                raise ValueError(f"{source}:{number}: flow dependency cycle at {child}")
+            visited_edges.add((child, boundary.label))
+            stops.add(boundary.label)
+            segment = FlowSegment(call, boundary, select_proc)
+            pending.append((child, (*path, segment), next_cpu or cpu, bool(next_cpu and not cpu), ancestors | {start}))
+
         leaves = [key for key, terminal in reachable[start].items() if terminal and key not in stops]
         if leaves or not stops:
             leaf = leaves[0] if len(leaves) == 1 else start
-            programs.append(("_".join(leaf).replace(".", "_"), (*paths[start], FlowSegment(call))))
-    return programs
+            programs.append((leaf.replace(".", "_"), (*path, FlowSegment(call, select_proc=select_proc))))
+    if edges - visited_edges:
+        child, parent = sorted(edges - visited_edges)[0]
+        _, number = dependencies[child]
+        raise ValueError(f"{source}:{number}: flow {child}: {parent} is unreachable from entry")
+    return list(reversed(programs))
 
 
 def entry_programs(source, lines, imports, objects):
@@ -270,7 +299,7 @@ def entry_programs(source, lines, imports, objects):
                 raise ValueError(f"{source}:{header.number}: flows needs at least one declaration")
 
         paths = flow_paths(
-            source, flows, indentation + 4, (target, method), invocation, imports, objects
+            source, flows, indentation + 4, invocation.label, invocation, imports, objects
         )
         for leaf, path in paths:
             program_name = name
@@ -289,54 +318,107 @@ def entry_programs(source, lines, imports, objects):
 
 
 def translate_main(source, program):
-    def needs_step(segment):
-        return segment.call.has_nexthop and segment.boundary != segment.call.label
-
-    follow_hops = any(needs_step(segment) for segment in program.segments)
-    uses_current_proc = any(segment.call.current_proc_cpu for segment in program.segments)
-    selects_flow = uses_current_proc or any(segment.call.flow_name for segment in program.segments)
+    segments = program.segments
+    uses_flow = len(segments) > 1 or segments[0].call.has_nexthop
+    selects_proc = any(segment.select_proc for segment in segments)
+    selects_flow = selects_proc or any(segment.call.flow_name for segment in segments)
     imports = {}
-    for segment in program.segments:
-        call = segment.call
-        binding = f"{call.binding}'step" if needs_step(segment) else call.binding
-        imports.setdefault(call.module, set()).add(binding)
-    if uses_current_proc:
-        imports.setdefault("ProcAllocator", set()).add("proc_allocator_get")
-    qualified = "qualified " if len(imports) > 1 else ""
+
+    def qualified(call, name):
+        imports.setdefault(call.module, set()).add(name)
+        return f"{call.module}.{name}"
+
+    def invoke(call, args, handlers=None):
+        if handlers is None:
+            name = qualified(call, call.binding)
+        else:
+            name = qualified(call, call.binding + "'step")
+            args = [handlers, *args]
+        return " ".join([name, *args])
+
+    def label(call):
+        name = call.label if not call.current_proc_cpu else f"proc.{call.label.rsplit('.', 1)[-1]}"
+        return haskell_string(name)
+
+    if uses_flow:
+        definitions = []
+        proc_selected = False
+        for index, segment in enumerate(segments):
+            call = segment.call
+            boundary = segment.boundary
+            args = ["incoming"] if index and call.parameter_types else [f"({arg})" for arg in call.arguments]
+            takes_value = index and call.parameter_types
+            before_select = proc_selected
+            proc_selected |= segment.select_proc
+            passes_value = boundary is not None and bool(segments[index + 1].call.parameter_types)
+            next_parts = [f"step{index + 1}"]
+            if proc_selected:
+                next_parts.append("procRef")
+            if passes_value:
+                next_parts.append("value")
+            next_step = " ".join(next_parts)
+
+            def continue_from(invocation):
+                if passes_value:
+                    return rf"{invocation} >>= \value -> pure (Just ({next_step}))"
+                return f"Just ({next_step}) <$ {invocation}"
+
+            if boundary and boundary.label == call.label:
+                action = continue_from(invoke(call, args))
+            elif call.has_nexthop:
+                follow = qualified(call, "followHops")
+                handlers = f"({follow} id)"
+                if boundary:
+                    imports[call.module].add("HopHandlers(..)")
+                    method = boundary.label.rsplit(".", 1)[-1]
+                    parameters = [f"arg{n}" for n in range(len(boundary.parameter_types))]
+                    advance = continue_from(invoke(boundary, parameters))
+                    capture = " procRef" if proc_selected else ""
+                    callback = f"reachBoundary{index}{capture}"
+                    hops = f"hops{index}{capture}"
+                    definitions.append(
+                        f"{hops} = {follow} $ \\hops ->\n"
+                        f"    hops {{{call.module}.hopTo_{method} = {callback}}}"
+                    )
+                    parameters = "".join(f" {arg}" for arg in parameters)
+                    definitions.append(
+                        f"{callback}{parameters} = FlowStep {label(boundary)} $\n    {advance}"
+                    )
+                    handlers = f"({hops})" if capture else hops
+                action = "snd <$> " + invoke(call, args, handlers)
+            else:
+                action = "Nothing <$ " + invoke(call, args)
+
+            if call.flow_name:
+                selection = f"selectFlow (ObjectFlow {haskell_string(call.flow_name)})"
+                action = f"do\n    {selection}\n    {action}"
+            if call.current_proc_cpu and not segment.select_proc:
+                action = f'do\n    selectFlow (InstanceFlow "proc" procRef)\n    {action}'
+            if segment.select_proc:
+                imports.setdefault("ProcAllocator", set()).add("proc_allocator_get")
+                action = load_template("current-proc", fragment=True).substitute(
+                    cpu=call.current_proc_cpu, action=action, label=haskell_string(call.label),
+                )
+            parameters = (" procRef" if before_select else "") + (" incoming" if takes_value else "")
+            definitions.append(f"step{index}{parameters} = FlowStep {label(call)} $\n" + indent(action, "    "))
+        entry = f"(runFlow {program.recursion_limit} step0)"
+        where = "\n  where\n" + indent("\n\n".join(definitions), "    ")
+    else:
+        call = segments[0].call
+        entry = invoke(call, [f"({argument})" for argument in call.arguments])
+        if call.flow_name:
+            entry = f"selectFlow (ObjectFlow {haskell_string(call.flow_name)}) >> {entry}"
+        entry = f"({entry})"
+        where = ""
+
     operation_imports = "\n".join(
-        f"import {qualified}{module} ({', '.join(sorted(bindings))})"
+        f"import qualified {module} ({', '.join(sorted(bindings))})"
         for module, bindings in imports.items()
     )
-    invocations = []
-    for segment in program.segments:
-        call = segment.call
-        binding = f"{call.binding}'step" if needs_step(segment) else call.binding
-        invocation = f"{call.module}.{binding}" if qualified else binding
-        if call.arguments:
-            arguments = " ".join(f"({argument})" for argument in call.arguments)
-            invocation = f"({invocation} {arguments})"
-        if call.current_proc_cpu:
-            invocation = load_template("current-proc", fragment=True).substitute(
-                cpu=call.current_proc_cpu, operation=invocation, label=haskell_string(call.label),
-            )
-        elif call.flow_name:
-            invocation = f"(selectFlow (ObjectFlow {haskell_string(call.flow_name)}) >> {invocation})"
-        if follow_hops:
-            label = haskell_string(call.label)
-            action = f"snd <$> {invocation}" if needs_step(segment) else f"Nothing <$ {invocation}"
-            boundary = "Nothing"
-            if segment.boundary is not None:
-                boundary = f"Just {haskell_string(segment.boundary)}"
-            invocation = f"(FlowStep {label} ({action}), {boundary})"
-        invocations.append(invocation)
-    if follow_hops:
-        entry = f"(runFlow {program.recursion_limit} [{', '.join(invocations)}])"
-    else:
-        entry = invocations[0] if len(invocations) == 1 else f"({' >> '.join(invocations)})"
-    returns_unit = follow_hops or program.segments[-1].call.returns_unit
-    uses_enums = any(segment.call.uses_enums for segment in program.segments)
+    returns_unit = uses_flow or segments[-1].call.result.name == "()"
+    uses_enums = any(segment.call.uses_enums for segment in segments)
     hook_imports = []
-    if follow_hops:
+    if uses_flow:
         hook_imports.extend(("FlowStep(..)", "runFlow"))
     if selects_flow:
         hook_imports.append("selectFlow")
@@ -344,9 +426,10 @@ def translate_main(source, program):
         source=source.name,
         operation_imports=operation_imports,
         entry=entry,
+        where=where,
         gv_imports="FlowId(..), initialGv" if selects_flow else "initialGv",
-        state_imports=", gets" if uses_current_proc else "",
-        qualified_gv_import="import qualified Gv\n" if uses_enums or uses_current_proc else "",
+        state_imports=", gets" if selects_proc else "",
+        qualified_gv_import="import qualified Gv\n" if uses_enums or selects_proc else "",
         flow_import=f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",

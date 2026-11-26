@@ -1,4 +1,8 @@
 
+import ../flows/proc.spec
+
+props:
+
 run(tf: TrapFrame) -> TrapFrame:
     requires:
     actions:

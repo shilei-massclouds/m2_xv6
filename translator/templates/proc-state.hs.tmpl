@@ -1,0 +1,15 @@
+currentProc :: Gv -> Proc
+currentProc gv = case proc_allocator_table (proc_allocator gv) !! currentProcIndex gv of
+    Just proc -> proc
+    Nothing -> error "active process slot is empty"
+
+setCurrentProc :: Proc -> Gv -> Gv
+setCurrentProc proc gv = gv {proc_allocator = allocator {proc_allocator_table = table}}
+  where
+    allocator = proc_allocator gv
+    table = replaceAt (currentProcIndex gv) (Just proc) (proc_allocator_table allocator)
+
+currentProcIndex :: Gv -> Int
+currentProcIndex gv = case activeFlow gv of
+    InstanceFlow "proc" ref -> ref
+    _ -> error "no active process"

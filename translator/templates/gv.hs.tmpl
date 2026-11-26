@@ -3,6 +3,7 @@ module Gv where
 
 import qualified Data.Map.Strict as Map
 import Runtime.Contention (ContentionVector$cv_imports, zeroCV)
+$proc_import
 
 data FlowId = EntryFlow | ObjectFlow String | InstanceFlow String Int deriving (Eq, Ord, Show)
 
@@ -43,3 +44,4 @@ forgetProcCV ref gv
     | otherwise = gv {flowCVs = Map.delete flow (flowCVs gv)}
   where
     flow = InstanceFlow "proc" ref
+$proc_state

@@ -1,0 +1,10 @@
+data HopHandlers = HopHandlers
+    { $fields
+    }
+
+followHops :: (HopHandlers -> HopHandlers) -> HopHandlers
+followHops override = hops
+  where
+    hops = override HopHandlers
+        { $defaults
+        }
