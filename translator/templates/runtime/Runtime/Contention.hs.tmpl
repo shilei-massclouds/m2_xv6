@@ -4,6 +4,7 @@ module Runtime.Contention
     , Protection(..)
     , Visibility
     , zeroCV
+    , initialCV
     , fullScopeCV
     , cpuScopeCV
     , cvLevels
@@ -58,6 +59,14 @@ zeroCV :: ContentionVector
 zeroCV = ContentionVector initial initial initial initial
   where
     initial = ContentionDomain 0 [Global]
+
+initialCV :: (Int, Int, Int, Int)
+          -> (Maybe Protection, Maybe Protection, Maybe Protection, Maybe Protection)
+          -> ContentionVector
+initialCV (i, t, ri, rt) (ip, tp, rip, rtp) =
+    ContentionVector (domain i ip) (domain t tp) (domain ri rip) (domain rt rtp)
+  where
+    domain count protection = ContentionDomain count (maybe [] (: []) protection)
 
 protect :: Protection -> ContentionDomain -> ContentionDomain
 protect entry (ContentionDomain count stack) =

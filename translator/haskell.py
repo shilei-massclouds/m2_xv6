@@ -15,6 +15,7 @@ from .spec import (
     VALUE_NAMES,
     VISIBILITIES,
     Line,
+    SpecType,
     call_arguments,
     expression_tokens,
     load_objects,
@@ -99,13 +100,14 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     visibility = operation.visibility or spec.visibility or "FULLSCOPE_CV"
     qualified_imports.add("Runtime.Contention")
     guards = []
+    guard_target = "target" if dynamic else haskell_string(object_name)
     for line in [*spec.guards, *operation.guards]:
         call = GUARD_CALL.fullmatch(line.text)
         if not call or call[1] not in GUARDS:
             expected = " or ".join(f"{guard}(self)" for guard in GUARDS)
             raise ValueError(f"{source}:{line.number}: expected {expected}")
         qualified_imports.add("Runtime.SyncPrimitives")
-        guards.append(f'Runtime.SyncPrimitives.{GUARDS[call[1]]} "{object_name}"')
+        guards.append(f"Runtime.SyncPrimitives.{GUARDS[call[1]]} {guard_target}")
 
     scope = visible_specs(spec, objects)
     enums = visible_enums(scope)
@@ -373,6 +375,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             if index is not None:
                 position, _ = expression(line, index.strip(), "self")
                 qualified_imports.add("Runtime.List")
+                if (
+                    object_name == "proc_allocator" and field == "table"
+                    and fields[field].kind == SpecType("[]", SpecType("Maybe", SpecType("Proc")))
+                ):
+                    return load_template("proc-slot-assignment", fragment=True).substitute(
+                        index=position, expression=rendered,
+                    )
                 field_value = f"Runtime.List.replaceAt ({position}) updated ({selector} self)"
             return load_template("assignment", fragment=True).substitute(
                 object_field=object_field,
@@ -600,6 +609,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         wrapper = load_template("flow-operation", fragment=True).substitute(
             name=name, signature=public_signature, args=binding_args, step=step_name
         ) + "\n\n"
+    guard_list = f"[{', '.join(guards)}]"
+    if dynamic:
+        parameter = "target" if guards else "_"
+        guard_list = rf"(\{parameter} -> {guard_list})"
     return (
         exports,
         not direct,
@@ -609,8 +622,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             binding=(step_name if has_nexthop else name) + binding_args,
             object_name=object_name,
             operation_name=operation.name,
+            hook="withFlowOperation" if dynamic else "withOperation",
             visibility=f"Runtime.Contention.{VISIBILITIES[visibility]}",
-            guards=", ".join(guards),
+            guards=guard_list,
             protected_by=", ".join(
                 haskell_string(line.text) for line in operation.protected_by
             ),
@@ -642,6 +656,7 @@ def translate(spec, objects=None):
         module=module,
         type_exports=type_exports,
         exports=", ".join(name for name, _, _ in rendered),
+        operation_hook="withFlowOperation" if spec.instance == "dynamic" else "withOperation",
         state_imports=", ".join(sorted(state_imports)),
         qualified_imports="".join(
             f"\nimport qualified {name}"
@@ -662,10 +677,12 @@ def translate_global(source, specs):
         )
 
     objects = []
-    globals_fields = [("cv", "ContentionVector")]
+    globals_fields = [("activeFlow", "FlowId"), ("flowCVs", "Map.Map FlowId ContentionVector")]
     initial_objects = []
-    type_owners = {"Gv": source, "ContentionVector": source}
-    constructors = {"Gv"}
+    flow_initializers = []
+    cv_imports = set()
+    type_owners = {name: source for name in ("Gv", "ContentionVector", "FlowId")}
+    constructors = {"Gv", "EntryFlow", "ObjectFlow", "InstanceFlow"}
     for spec in specs.values():
         module = module_name(spec.source)
         for name in [module, *spec.enums, *spec.aliases]:
@@ -685,6 +702,19 @@ def translate_global(source, specs):
             ))
     for name, spec in specs.items():
         module = module_name(spec.source)
+        if spec.initial_cv is not None:
+            levels, protections = spec.initial_cv
+            cv_imports.add("initialCV")
+            if "Global" in protections or "self" in protections:
+                cv_imports.add("Protection(..)")
+            flow_name = haskell_string(name)
+            pattern = (f"InstanceFlow {flow_name} _" if spec.instance == "dynamic"
+                       else f"ObjectFlow {flow_name}")
+            receiver = f"flow@({pattern})" if "self" in protections else f"({pattern})"
+            stack_items = {"Global": "Just Global", "self": "Just (Target (flowTarget flow))", "Nothing": "Nothing"}
+            counts = ", ".join(map(str, levels))
+            stacks = ", ".join(stack_items[protection] for protection in protections)
+            flow_initializers.append(f"initialFlowCV {receiver} = initialCV ({counts}) ({stacks})\n")
         scope = visible_specs(spec, specs)
         enums = visible_enums(scope)
         visible_sources = {item.source for item in scope}
@@ -729,6 +759,8 @@ def translate_global(source, specs):
             relpath(spec.source, source.parent) for spec in specs.values()
         ),
         objects="\n\n".join(objects),
+        cv_imports="".join(f", {item}" for item in sorted(cv_imports)),
+        flow_initializers="".join(flow_initializers),
         global_record=record("Gv", globals_fields, "Show"),
         initial_objects="\n".join(initial_objects),
     )

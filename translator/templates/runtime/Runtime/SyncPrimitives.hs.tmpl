@@ -11,7 +11,7 @@ module Runtime.SyncPrimitives
     ) where
 
 import Control.Monad.State.Strict (StateT, gets, modify')
-import Gv (Gv(cv))
+import Gv (Gv, cv, setCV)
 import Runtime.Contention (ContentionVector(..), Protection(..), expose, protect, unprotect)
 
 -- Acquiring a guard returns the action that releases it.
@@ -21,7 +21,7 @@ newtype Guard = Guard {acquire :: StateT Gv IO (StateT Gv IO ())}
 updateCV :: (ContentionVector -> ContentionVector) -> StateT Gv IO ()
 updateCV update = modify' $ \gv ->
     let updated = update (cv gv)
-    in updated `seq` gv {cv = updated}
+    in updated `seq` setCV updated gv
 
 localIrqEnable :: StateT Gv IO ()
 localIrqEnable = updateCV $ \current -> current {localIrq = expose (localIrq current)}

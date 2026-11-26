@@ -6,5 +6,7 @@
             slot <- ProcAllocator.proc_allocator_get ref
             case slot of
                 Nothing -> error ($label ++ ": empty process slot " ++ show ref)
-                Just proc -> () <$$ $operation proc
+                Just proc -> do
+                    selectFlow (InstanceFlow "proc" ref)
+                    () <$$ $operation proc
     )

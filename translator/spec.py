@@ -100,6 +100,7 @@ class ObjectSpec:
     source: Path
     imports: dict[str, Path]
     instance: str
+    initial_cv: tuple[list[int], list[str]] | None
     visibility: str | None
     guards: list[Line]
     enums: dict[str, list[str]]
@@ -125,6 +126,13 @@ def module_name(source):
         raise ValueError(f"{source}: expected a lowercase object name")
     if source.stem in {
         "cv",
+        "activeFlow",
+        "flowCVs",
+        "flowTarget",
+        "initialFlowCV",
+        "setCV",
+        "activateFlow",
+        "forgetProcCV",
         "gv",
         "main",
         "initialGv",
@@ -139,8 +147,12 @@ def module_name(source):
 
 
 def read_spec(source):
+    def indentation(raw):
+        width = len(raw) - len(raw.lstrip(" \t"))
+        return len(raw[:width].expandtabs(4))
+
     lines = [
-        Line(number, len(raw) - len(raw.lstrip(" ")), raw.strip())
+        Line(number, indentation(raw), raw.strip())
         for number, raw in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
         if raw.strip() and not raw.lstrip().startswith("#")
     ]
@@ -269,7 +281,20 @@ def parse_spec(source):
     if lines and lines[0].text.startswith("instance:"):
         declaration, _ = take(0, INSTANCE, "instance: singleton or dynamic")
         instance = declaration[1]
-    object_visibility, object_sections = metadata(0, {"guards", "types"})
+    object_visibility, object_sections = metadata(0, {"guards", "types", "initial_cv"})
+    initial_cv = None
+    if "initial_cv" in object_sections:
+        rows = object_sections["initial_cv"]
+        if len(rows) != 2:
+            raise ValueError(f"{source}: initial_cv needs a counts tuple and a protections tuple")
+        parsed = []
+        for row, item in zip(rows, (r"-?[0-9]+", r"Global|self|Nothing")):
+            pattern = r"\(\s*" + r"\s*,\s*".join([f"({item})"] * 4) + r"\s*\)"
+            match = re.fullmatch(pattern, row.text)
+            if not match:
+                raise ValueError(f"{source}:{row.number}: expected an initial_cv tuple of four {item} values")
+            parsed.append(match.groups())
+        initial_cv = ([int(value) for value in parsed[0]], list(parsed[1]))
     enums = {}
     aliases = {}
     for line in object_sections.get("types", []):
@@ -356,6 +381,7 @@ def parse_spec(source):
         source,
         imports,
         instance,
+        initial_cv,
         object_visibility,
         object_sections.get("guards", []),
         enums,

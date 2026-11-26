@@ -1,10 +1,10 @@
-module OperationHooks (withOperation, FlowStep(..), runFlow) where
+module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.State.Strict (StateT, gets)
+import Control.Monad.State.Strict (StateT, gets, modify')
 import qualified Data.Map.Strict as Map
-import Gv (Gv(cv))
+import Gv (FlowId, Gv, activeFlow, activateFlow, cv, flowTarget)
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
 import Runtime.SyncPrimitives (Guard, acquire)
 
@@ -24,12 +24,22 @@ exit name releases = do
     liftIO $ putStrLn (name ++ " exited!")
 
 withOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT Gv IO a -> StateT Gv IO a
-withOperation object operation visibility guards protectedBy action = do
-    let name = object ++ "." ++ operation
-    releases <- enter object name visibility guards protectedBy
+withOperation object operation = runOperation (object ++ "." ++ operation) object
+
+withFlowOperation :: String -> String -> Visibility -> (String -> [Guard]) -> [String] -> StateT Gv IO a -> StateT Gv IO a
+withFlowOperation object operation visibility guards protectedBy action = do
+    target <- gets (flowTarget . activeFlow)
+    runOperation (object ++ "." ++ operation) target visibility (guards target) protectedBy action
+
+runOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT Gv IO a -> StateT Gv IO a
+runOperation name target visibility guards protectedBy action = do
+    releases <- enter target name visibility guards protectedBy
     result <- action
     exit name releases
     pure result
+
+selectFlow :: FlowId -> StateT Gv IO ()
+selectFlow = modify' . activateFlow
 
 data FlowStep = FlowStep String (StateT Gv IO (Maybe FlowStep))
 

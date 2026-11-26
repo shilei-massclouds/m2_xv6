@@ -7,15 +7,14 @@ import bp.spec
 import ap.spec
 
 main:
-    contention_vector: zeroCV
     entry: bp.start()
     flows:
         ap.start_wait: bp.start
 ```
 
 `make` builds executables under `build/bin/`. Each executable starts with a fresh
-`Gv` and the CV declared in its block. A file with top-level `contention_vector`
-and `entry` uses `hello` as the block name.
+`Gv`. An entry without an `initial_cv` uses `zeroCV`. A top-level `entry:` uses
+`hello` as the block name. The older `contention_vector: zeroCV` line can be omitted.
 
 `entry:` starts the execution path. A `nexthop` follows a method on the same
 object. Each row `A: B` in the optional `flows:` section specifies a cross-object
@@ -27,8 +26,9 @@ parents declared later in the section.
 
 Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
 by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`
-looks up the selected process through `proc_allocator.get` and calls `start`
-on that process. An empty slot or a failed `start` precondition is an error.
+looks up the selected process through `proc_allocator.get` in the scheduler
+flow, then activates the process flow and calls `start`. An empty slot or a
+failed `start` precondition is an error.
 
 An optional `recursion_limit:` after `entry:` sets how many times each
 `object.method` can run as a flow step, including its first execution. It takes a
@@ -184,6 +184,23 @@ direct field to `Gv`, the global state. For example, `bp.spec` and `obj0.spec` c
 `bp` and `obj0`, respectively. `initialGv` uses the imported objects' field defaults.
 The caller and callee use the same `Gv`. `self` refers to the current object in
 each operation.
+
+Declare `initial_cv` before `props` to give a flow its initial CV.
+
+```text
+initial_cv:
+    (0, 0, 0, 0)
+    (Global, Global, self, self)
+```
+
+The first row gives the counts in `localIrq`, `localTasks`, `remoteIrq`,
+`remoteTasks` order. The second row gives one initial protection for each domain.
+Use `Global` for global protection, `self` for protection of the current
+instance, and `Nothing` for an empty stack. An entry or flow dependency targeting
+an object with `initial_cv` activates that flow. The first activation loads the
+initial CV and later activations reuse the saved CV. Ordinary method calls and
+`nexthop` use the currently active CV. Each Proc instance has its own CV, which
+is discarded when its slot is freed.
 
 The process allocator owns a 64-slot `[Maybe<Proc>]`. `ProcRef` is the slot
 index used by the run queue, `bp.curr_proc`, and `init_proc.ref`. Boot registers

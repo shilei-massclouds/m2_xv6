@@ -6,6 +6,10 @@ import ../kernel/run_q.spec
 
 visibility: CPUSCOPE_CV
 
+initial_cv:
+    (0, 0, 1, 1)
+    (Global, Global, Nothing, Nothing)
+
 props:
     state: FlowState = FlowState.Running
     inited: Bool = False

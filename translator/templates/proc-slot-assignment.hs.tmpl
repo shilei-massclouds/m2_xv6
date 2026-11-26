@@ -1,0 +1,7 @@
+state $$ \gv ->
+    let self = Gv.proc_allocator gv
+        slotIndex' = $index
+        updated = $expression
+        table' = Runtime.List.replaceAt slotIndex' updated (Gv.proc_allocator_table self)
+        updatedGv' = gv {Gv.proc_allocator = self {Gv.proc_allocator_table = table'}}
+    in (updated, maybe (Gv.forgetProcCV slotIndex' updatedGv') (const updatedGv') updated)

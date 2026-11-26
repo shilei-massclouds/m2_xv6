@@ -24,6 +24,7 @@ class EntryCall:
     uses_enums: bool
     has_nexthop: bool
     current_proc_cpu: str | None = None
+    flow_name: str | None = None
 
 
 @dataclass
@@ -34,7 +35,6 @@ class FlowSegment:
 
 @dataclass
 class EntryProgram:
-    contention_vector: str
     segments: tuple[FlowSegment, ...]
     recursion_limit: int
     result_check: str = ""
@@ -44,7 +44,7 @@ def entry_targets(source, lines):
     if (
         lines
         and lines[0].indent == 0
-        and lines[0].text.startswith("contention_vector:")
+        and lines[0].text.startswith(("contention_vector:", "entry:"))
     ):
         return {"hello": (0, lines)}
 
@@ -114,6 +114,7 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
         operation.result.name == "()",
         bool(enums),
         operation.has_nexthop,
+        flow_name=target if spec.initial_cv is not None else None,
     )
 
 
@@ -231,12 +232,13 @@ def entry_programs(source, lines, imports, objects):
     targets = entry_targets(source, lines)
     programs = {}
     for name, (indentation, block) in targets.items():
-        if len(block) < 2:
-            raise ValueError(f"{source}: target {name} needs contention_vector and entry")
-        cv, entry, *tail = block
-        initializer = re.fullmatch(r"contention_vector:\s*(zeroCV)", cv.text)
-        if cv.indent != indentation or not initializer:
-            raise ValueError(f"{source}:{cv.number}: expected contention_vector: zeroCV")
+        if block and block[0].text.startswith("contention_vector:"):
+            cv, *block = block
+            if cv.indent != indentation or not re.fullmatch(r"contention_vector:\s*zeroCV", cv.text):
+                raise ValueError(f"{source}:{cv.number}: expected contention_vector: zeroCV")
+        if not block:
+            raise ValueError(f"{source}: target {name} needs entry")
+        entry, *tail = block
         call = re.fullmatch(rf"entry:\s*{OBJECT_CALL.pattern}", entry.text)
         if entry.indent != indentation or not call:
             raise ValueError(
@@ -246,7 +248,6 @@ def entry_programs(source, lines, imports, objects):
         invocation = resolve_entry_call(
             source, entry.number, target, method, parameters, imports, objects
         )
-        contention_vector = initializer[1]
 
         recursion_limit = 1
         if tail and tail[0].text.startswith("recursion_limit:"):
@@ -283,7 +284,7 @@ def entry_programs(source, lines, imports, objects):
                     suffix += 1
                 result_name = program_name
             result_check = f"checkResult {haskell_string(result_name)} {expected}" if expected else ""
-            programs[program_name] = EntryProgram(contention_vector, path, recursion_limit, result_check)
+            programs[program_name] = EntryProgram(path, recursion_limit, result_check)
     return programs
 
 
@@ -293,6 +294,7 @@ def translate_main(source, program):
 
     follow_hops = any(needs_step(segment) for segment in program.segments)
     uses_current_proc = any(segment.call.current_proc_cpu for segment in program.segments)
+    selects_flow = uses_current_proc or any(segment.call.flow_name for segment in program.segments)
     imports = {}
     for segment in program.segments:
         call = segment.call
@@ -317,6 +319,8 @@ def translate_main(source, program):
             invocation = load_template("current-proc", fragment=True).substitute(
                 cpu=call.current_proc_cpu, operation=invocation, label=haskell_string(call.label),
             )
+        elif call.flow_name:
+            invocation = f"(selectFlow (ObjectFlow {haskell_string(call.flow_name)}) >> {invocation})"
         if follow_hops:
             label = haskell_string(call.label)
             action = f"snd <$> {invocation}" if needs_step(segment) else f"Nothing <$ {invocation}"
@@ -331,14 +335,19 @@ def translate_main(source, program):
         entry = invocations[0] if len(invocations) == 1 else f"({' >> '.join(invocations)})"
     returns_unit = follow_hops or program.segments[-1].call.returns_unit
     uses_enums = any(segment.call.uses_enums for segment in program.segments)
+    hook_imports = []
+    if follow_hops:
+        hook_imports.extend(("FlowStep(..)", "runFlow"))
+    if selects_flow:
+        hook_imports.append("selectFlow")
     return load_template("main").substitute(
         source=source.name,
         operation_imports=operation_imports,
         entry=entry,
-        contention_vector=program.contention_vector,
+        gv_imports="FlowId(..), initialGv" if selects_flow else "initialGv",
         state_imports=", gets" if uses_current_proc else "",
         qualified_gv_import="import qualified Gv\n" if uses_enums or uses_current_proc else "",
-        flow_import="import OperationHooks (FlowStep(..), runFlow)\n" if follow_hops else "",
+        flow_import=f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
         result_imports="ExpectedResult(..), checkResult" if program.result_check else "runEntry",

@@ -1,14 +1,45 @@
 -- Generated from $sources
 module Gv where
 
-import Runtime.Contention (ContentionVector)
+import qualified Data.Map.Strict as Map
+import Runtime.Contention (ContentionVector$cv_imports, zeroCV)
+
+data FlowId = EntryFlow | ObjectFlow String | InstanceFlow String Int deriving (Eq, Ord, Show)
 
 $objects
 
 $global_record
 
-initialGv :: ContentionVector -> Gv
-initialGv initialCV = Gv
-    { cv = initialCV
+initialGv :: Gv
+initialGv = Gv
+    { activeFlow = EntryFlow
+    , flowCVs = Map.singleton EntryFlow zeroCV
 $initial_objects
     }
+
+cv :: Gv -> ContentionVector
+cv gv = flowCVs gv Map.! activeFlow gv
+
+setCV :: ContentionVector -> Gv -> Gv
+setCV value gv = gv {flowCVs = Map.insert (activeFlow gv) value (flowCVs gv)}
+
+flowTarget :: FlowId -> String
+flowTarget (ObjectFlow name) = name
+flowTarget (InstanceFlow name ref) = name ++ "[" ++ show ref ++ "]"
+flowTarget EntryFlow = error "the default entry flow has no self protection target"
+
+initialFlowCV :: FlowId -> ContentionVector
+${flow_initializers}initialFlowCV _ = zeroCV
+
+activateFlow :: FlowId -> Gv -> Gv
+activateFlow flow gv = gv
+    { activeFlow = flow
+    , flowCVs = Map.alter (Just . maybe (initialFlowCV flow) id) flow (flowCVs gv)
+    }
+
+forgetProcCV :: Int -> Gv -> Gv
+forgetProcCV ref gv
+    | activeFlow gv == flow = error "cannot free the active process"
+    | otherwise = gv {flowCVs = Map.delete flow (flowCVs gv)}
+  where
+    flow = InstanceFlow "proc" ref

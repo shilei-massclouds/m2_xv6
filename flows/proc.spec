@@ -1,5 +1,9 @@
 instance: dynamic
 
+initial_cv:
+    (0, 0, 0, 0)
+    (Global, Global, self, self)
+
 types:
     enum FlowState = Creating | Runnable | Running | BusyCheck | WFI | Switched
 
@@ -8,7 +12,6 @@ props:
     state: FlowState = FlowState.Creating
 
 start() -> ():
-    visibility: CPUSCOPE_CV
     requires:
         self.state == FlowState.Running
     actions:
