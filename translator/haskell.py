@@ -421,13 +421,18 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     branches = []
     dispatch = []
     first = operation.branches[0]
-    direct = len(operation.branches) == 1 and not (first.requires or first.ensures)
+    direct = (
+        len(operation.branches) == 1
+        and not first.requires
+        and (operation.query or not first.ensures)
+    )
     has_nexthop = operation.has_nexthop
     step_name = f"{name}'step"
     reads_before = False
     fallback_guard = "otherwise"
     query_name = f"{name}'snapshot"
     query_code = ""
+    query_body = ""
     for index, branch in enumerate(operation.branches):
         bindings = arguments.copy()
         guard_bindings = any(
@@ -464,9 +469,12 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 value = f"(if {condition} then {value} else error {message})"
                 for declaration in reversed(declarations):
                     value = f"({declaration} in {value})"
-            dispatch.append(load_template("dispatch", fragment=True).substitute(
-                guard=guard, action=value
-            ))
+            if direct:
+                query_body = indent(value, "    ")
+            else:
+                dispatch.append(load_template("dispatch", fragment=True).substitute(
+                    guard=guard, action=value
+                ))
             continue
         actions = []
         for line in branch.actions[:-1]:
@@ -533,6 +541,12 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     if operation.query:
         qualified_imports.add("Gv")
         state_imports.add("get")
+        if not direct:
+            query_body = load_template("query-dispatch", fragment=True).substitute(
+                dispatch="\n".join(dispatch),
+                fallback_guard=fallback_guard,
+                label=label,
+            )
         query_code = "\n\n" + load_template("query", fragment=True).substitute(
             name=query_name,
             signature=" -> ".join([
@@ -541,9 +555,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 operation.result.render(type_reference),
             ]),
             binding=" ".join([query_name, *arguments.values(), "before"]),
-            dispatch="\n".join(dispatch),
-            fallback_guard=fallback_guard,
-            label=label,
+            body=query_body,
         )
         invocation = " ".join([query_name, *arguments.values(), "before"])
         body = f"    before <- get\n    pure $! {invocation}"
@@ -573,7 +585,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         ) + "\n\n"
     return (
         exports,
-        operation.query or not direct,
+        not direct,
         wrapper + load_template("operation", fragment=True).substitute(
             name=step_name if has_nexthop else name,
             signature=signature,
