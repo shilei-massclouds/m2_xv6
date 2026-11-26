@@ -1,4 +1,6 @@
 import scheduler_cases.spec
+import ../../flows/ap.spec
+import ../../flows/bp.spec
 
 empty_queue_reaches_wfi:
     contention_vector: zeroCV
@@ -19,3 +21,18 @@ rejects_second_put:
     contention_vector: zeroCV
     entry: scheduler_cases.rejects_second_put()
     expect_result: Err("run_q.put: no matching requires")
+
+ap_startup:
+    contention_vector: zeroCV
+    entry: bp.start()
+    flows:
+        scheduler_cases.ap_scheduled_init: ap.sched_loop
+        ap.init_once: ap.start_wait
+        ap.sched_loop: ap.init_once
+        ap.start_wait: bp.start
+    expect_result: Ok
+
+ap_rechecks_start:
+    contention_vector: zeroCV
+    entry: scheduler_cases.ap_rechecks_start()
+    expect_result: Ok

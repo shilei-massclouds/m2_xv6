@@ -12,3 +12,9 @@ notify() -> ():
         ()
     ensures:
         self.started == True
+
+wait() -> Bool:
+    requires:
+    actions:
+        self.started
+    ensures:

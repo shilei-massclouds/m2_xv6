@@ -1,3 +1,4 @@
+import ../../flows/ap.spec
 import ../../flows/bp.spec
 import ../../flows/proc.spec
 import ../../kernel/init_proc.spec
@@ -55,4 +56,36 @@ rejects_second_put() -> ():
         proc_allocator.alloc()
         run_q.put(0)
         run_q.put(0)
+    ensures:
+
+ap_scheduled_init() -> ():
+    visibility: CPUSCOPE_CV
+    requires:
+    actions:
+        ()
+    ensures:
+        ap.inited == True
+        ap.state == FlowState.Switched
+        init_proc.ref == Just(0)
+        ap.curr_proc == init_proc.ref
+        bp.curr_proc == Nothing
+        run_q.queue == []
+        proc_allocator.get_state(0) == FlowState.Running
+
+ap_rechecks_start() -> ():
+    requires:
+    actions:
+        ap.poll_start()
+        self.ap_is_waiting()
+        bp.start()
+        ap.poll_start()
+    ensures:
+        ap.state == FlowState.Running
+        ap.inited == False
+
+ap_is_waiting() -> ():
+    requires:
+        ap.state == FlowState.BusyCheck
+    actions:
+        ()
     ensures:

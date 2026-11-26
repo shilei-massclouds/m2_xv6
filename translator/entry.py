@@ -100,6 +100,48 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
     )
 
 
+def flow_paths(source, flows, indentation, root, invocation, imports, objects):
+    calls = {root: invocation}
+    children = {}
+    locations = {}
+    for line in flows:
+        flow = FLOW.fullmatch(line.text)
+        if line.indent != indentation or not flow:
+            raise ValueError(
+                f"{source}:{line.number}: expected an indented object.operation: object.operation"
+            )
+        child = flow[1], flow[2]
+        parent = flow[3], flow[4]
+        if child == root:
+            raise ValueError(f"{source}:{line.number}: entry cannot depend on another operation")
+        if child in calls:
+            raise ValueError(f"{source}:{line.number}: duplicate dependency for {'.'.join(child)}")
+        calls[child] = resolve_entry_call(source, line.number, *child, "", imports, objects)
+        children.setdefault(parent, []).append(child)
+        locations[child] = line.number
+
+    for parent, dependents in children.items():
+        if parent not in calls:
+            raise ValueError(
+                f"{source}:{locations[dependents[0]]}: {'.'.join(parent)} is not in the entry tree"
+            )
+
+    paths = {root: (invocation,)}
+    pending = [root]
+    while pending:
+        parent = pending.pop()
+        for child in children.get(parent, ()):
+            paths[child] = (*paths[parent], calls[child])
+            pending.append(child)
+
+    for node in calls:
+        if node not in paths:
+            raise ValueError(
+                f"{source}:{locations[node]}: dependency cycle disconnected from entry at {'.'.join(node)}"
+            )
+    return [paths[node] for node in calls if node not in children]
+
+
 def entry_programs(source, lines, imports, objects):
     targets = entry_targets(source, lines)
     programs = {}
@@ -121,12 +163,9 @@ def entry_programs(source, lines, imports, objects):
         )
         contention_vector = initializer[1]
 
-        result_check = ""
+        expected = ""
         if tail and tail[-1].indent == indentation and tail[-1].text.startswith("expect_result:"):
             expected = result_expectation(source, tail.pop())
-            entry_name = haskell_string(f"{target}.{method}({parameters})")
-            result_check = f"checkResult {entry_name} {expected}"
-        programs[name] = EntryProgram(contention_vector, (invocation,), result_check)
 
         flows = []
         if tail:
@@ -136,26 +175,22 @@ def entry_programs(source, lines, imports, objects):
             if not flows:
                 raise ValueError(f"{source}:{header.number}: flows needs at least one declaration")
 
-        for line in flows:
-            flow = FLOW.fullmatch(line.text)
-            if line.indent != indentation + 4 or not flow:
-                raise ValueError(
-                    f"{source}:{line.number}: expected an indented object.operation: object.operation"
-                )
-            target, method, before_target, before_method = flow.groups()
-            after = resolve_entry_call(
-                source, line.number, target, method, "", imports, objects
-            )
-            before = resolve_entry_call(
-                source, line.number, before_target, before_method, "", imports, objects
-            )
-            base = f"{name}_{after.binding}"
-            flow_name = base
-            suffix = 2
-            while flow_name in targets or flow_name in programs:
-                flow_name = f"{base}_{suffix}"
-                suffix += 1
-            programs[flow_name] = EntryProgram(contention_vector, (before, after))
+        paths = flow_paths(
+            source, flows, indentation + 4, (target, method), invocation, imports, objects
+        )
+        for path in paths:
+            program_name = name
+            result_name = f"{target}.{method}({parameters})"
+            if len(path) > 1:
+                base = f"{name}_{path[-1].binding}"
+                program_name = base
+                suffix = 2
+                while program_name in targets or program_name in programs:
+                    program_name = f"{base}_{suffix}"
+                    suffix += 1
+                result_name = program_name
+            result_check = f"checkResult {haskell_string(result_name)} {expected}" if expected else ""
+            programs[program_name] = EntryProgram(contention_vector, path, result_check)
     return programs
 
 

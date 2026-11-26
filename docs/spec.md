@@ -4,25 +4,34 @@
 
 ```text
 import bp.spec
+import ap.spec
 
 main:
     contention_vector: zeroCV
     entry: bp.start()
     flows:
         bp.sched_loop: bp.start
+        ap.start_wait: bp.start
+        ap.init_once: ap.start_wait
+        ap.sched_loop: ap.init_once
 ```
 
-Each named block defines an executable. `make` builds them under `build/bin/`,
-and `make run` runs them in declaration order. Each entry starts with a fresh
-`Gv` and the CV declared in its block. A file with top-level
-`contention_vector` and `entry` defines a single target named `hello`.
+`make` builds executables under `build/bin/`. Each executable starts with a fresh
+`Gv` and the CV declared in its block. A file with top-level `contention_vector`
+and `entry` uses `hello` as the block name.
 
-The optional `flows:` block follows `entry:`. Each row `A: B` names two
-zero-argument methods on directly imported objects and adds an executable.
-The executable initializes `Gv` once, runs `B`, then runs `A` with the state
-left by `B`. The example builds `main` and `main_bp_sched_loop`. Flow
-executables follow their entry in declaration order. If a generated name
-is already in use, a numeric suffix such as `_2` is appended.
+`entry:` is the root of the execution tree. Each row `A: B` in the optional
+`flows:` section makes `A` a child of `B`. Refer to methods of directly imported
+objects. Each child takes zero arguments, and the root takes the arguments
+from `entry:`. A child has exactly one parent and every node must reach the root.
+Rows can refer to parents declared later in the section.
+
+Each root-to-leaf path currently generates one executable that runs the whole
+path in order, passing the same `Gv` through the calls. The example builds
+`main_bp_sched_loop` and `main_ap_sched_loop`. `make run` visits the leaves in
+declaration order. A block with only `entry:` uses the block name for its sole
+executable. If a generated name is already in use, a numeric suffix such as
+`_2` is appended.
 
 An entry block can end with `expect_result: Ok` or
 `expect_result: Err("message fragment")`. `Ok` expects normal completion.
@@ -30,9 +39,9 @@ An entry block can end with `expect_result: Ok` or
 message. Use `\n` to match across report lines.
 A matching result is reported and exits with status 0. A mismatch prints the
 expected and actual results to standard error and exits with status 1.
-`expect_result` applies to the `entry:` executable. A flow executable or an
-entry without `expect_result` reports a CV violation to standard error and
-exits with status 1.
+`expect_result` applies to each full path generated from the block. An executable
+without `expect_result` reports a CV violation to standard error and exits with
+status 1.
 
 ## Object specification
 

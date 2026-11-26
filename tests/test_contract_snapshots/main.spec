@@ -4,6 +4,11 @@ import flag.spec
 reads_before_and_after:
     contention_vector: zeroCV
     entry: probe.check(False, True)
+    expect_result: Ok
+
+verify_started_after_flag:
+    contention_vector: zeroCV
+    entry: flag.start()
     flows:
         probe.verify_started: flag.start
     expect_result: Ok

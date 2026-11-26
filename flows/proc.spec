@@ -1,7 +1,7 @@
 instance: dynamic
 
 types:
-    enum FlowState = Creating | Runnable | Running | WFI | Switched
+    enum FlowState = Creating | Runnable | Running | BusyCheck | WFI | Switched
 
 props:
     pid: Int = 0

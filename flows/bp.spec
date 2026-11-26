@@ -12,6 +12,7 @@ props:
     inited: Bool = False
     curr_proc: Maybe<ProcRef> = Nothing
 
+# Entry
 start() -> ():
     requires:
         self.state == FlowState.Running
@@ -31,8 +32,8 @@ start() -> ():
         # marker: local task competitors will appear.
         LocalMultiTasks.enable()
 
-        io.printk()
         self.inited = True
+        # Next hop: sched_loop
         ()
     ensures:
         self.state == FlowState.Running
@@ -49,6 +50,7 @@ publish_init(init_ref: Maybe<ProcRef>) -> ():
     ensures:
         init_proc.ref == Just(ref)
 
+# Entry
 sched_loop() -> ():
     requires:
         self.state == FlowState.Running
