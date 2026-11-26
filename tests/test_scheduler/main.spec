@@ -39,3 +39,11 @@ ap_wait_hits_recursion_limit:
     contention_vector: zeroCV
     entry: ap.start_wait()
     expect_result: Err("recursion limit reached before ap.start_wait (limit: 1)")
+
+ap_handoff_with_empty_queue:
+    contention_vector: zeroCV
+    entry: scheduler_cases.after_boot()
+    flows:
+        ap.start_wait: scheduler_cases.after_boot
+        ap.curr_proc.start: ap.sched_loop
+    expect_result: Ok

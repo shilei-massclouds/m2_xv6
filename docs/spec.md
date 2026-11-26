@@ -25,6 +25,11 @@ from `A`. Each destination takes zero arguments, and the root takes the
 arguments from `entry:`. Each destination has one dependency. Rows can refer to
 parents declared later in the section.
 
+Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
+by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`
+looks up the selected process through `proc_allocator.get` and calls `start`
+on that process. An empty slot or a failed `start` precondition is an error.
+
 An optional `recursion_limit:` after `entry:` sets how many times each
 `object.method` can run as a flow step, including its first execution. It takes a
 positive integer and defaults to `1`. Each executable starts its own counts and
@@ -93,8 +98,10 @@ Each singleton field needs a constant default for entry generation. For example,
 Place `instance: dynamic` after imports to declare a record type. For example,
 `Proc(pid, FlowState.Creating)` supplies values in field declaration order.
 When every field has a default, `Proc()` builds a record from those defaults.
-Dynamic specifications declare fields only. The default `instance: singleton`
-creates a field in `Gv` and supports operations on that instance.
+The `curr_proc` handoff calls a zero-argument method on the selected `Proc`.
+The method can read the selected record through `self`. The default
+`instance: singleton` creates a field in `Gv` and supports operations on that
+instance.
 
 Put imports before the rest of a specification. Resolve relative paths from
 the importing file. A cross-object call needs a direct import in its own file.

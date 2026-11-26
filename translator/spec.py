@@ -299,11 +299,8 @@ def parse_spec(source):
             raise ValueError(f"{source}:{number}: duplicate field {name}")
         fields[name] = Field(parse_type(source, number, type_name), default, number)
     operations = {}
-    if instance == "dynamic":
-        if index < len(lines):
-            raise ValueError(f"{source}:{lines[index].number}: dynamic instances declare fields only")
-        if object_visibility is not None or "guards" in object_sections:
-            raise ValueError(f"{source}: visibility and guards require a singleton instance")
+    if instance == "dynamic" and (object_visibility is not None or "guards" in object_sections):
+        raise ValueError(f"{source}: object visibility and guards require a singleton instance")
     while index < len(lines):
         header, number = take(
             0, OPERATION, "an operation signature (op(arg: Type) -> Type:)"
@@ -337,6 +334,8 @@ def parse_spec(source):
         branches = [branch(query)]
         while index < len(lines) and lines[index].indent == 4:
             branches.append(branch(query))
+        if instance == "dynamic" and (query or any(arm.nexthop for arm in branches)):
+            raise ValueError(f"{source}:{number}: dynamic methods do not support query or nexthop")
         operations[name] = Operation(
             name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,

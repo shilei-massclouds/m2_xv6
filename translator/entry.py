@@ -5,9 +5,12 @@ from dataclasses import dataclass
 from json import loads
 
 from .haskell import constant_expression, haskell_string, load_template
-from .spec import METHOD_NAME, OBJECT_CALL, STRING, call_arguments, module_name, visible_enums
+from .spec import (
+    IDENTIFIER, METHOD_NAME, OBJECT_CALL, STRING, SpecType,
+    call_arguments, module_name, visible_enums,
+)
 
-FLOW = re.compile(rf"{METHOD_NAME}:\s*{METHOD_NAME}")
+FLOW = re.compile(rf"({IDENTIFIER})(\.curr_proc)?\.({IDENTIFIER}):\s*{METHOD_NAME}")
 ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
 
 
@@ -20,6 +23,7 @@ class EntryCall:
     returns_unit: bool
     uses_enums: bool
     has_nexthop: bool
+    current_proc_cpu: str | None = None
 
 
 @dataclass
@@ -89,6 +93,8 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
             f"{source}:{number}: entry object {target} needs a direct import"
         )
     spec = objects[target]
+    if spec.instance != "singleton":
+        raise ValueError(f"{source}:{number}: {target} has no singleton instance")
     operation = spec.operations.get(method)
     if operation is None:
         raise ValueError(
@@ -111,6 +117,31 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
     )
 
 
+def resolve_current_proc_call(source, number, cpu, method, parent, imports, objects):
+    if cpu != parent:
+        raise ValueError(f"{source}:{number}: {cpu}.curr_proc must follow a method on {cpu}")
+    if cpu not in imports:
+        raise ValueError(f"{source}:{number}: entry object {cpu} needs a direct import")
+    cpu_spec = objects[cpu]
+    field = cpu_spec.fields.get("curr_proc")
+    if (
+        cpu_spec.instance != "singleton"
+        or field is None
+        or field.kind != SpecType("Maybe", SpecType("ProcRef"))
+    ):
+        raise ValueError(f"{source}:{number}: {cpu}.curr_proc must be Maybe<ProcRef>")
+    if "proc" not in cpu_spec.imports or "proc_allocator" not in cpu_spec.imports:
+        raise ValueError(f"{source}:{number}: {cpu} must import proc and proc_allocator")
+    proc = objects["proc"]
+    operation = proc.operations.get(method)
+    if proc.instance != "dynamic" or operation is None or operation.arguments:
+        raise ValueError(f"{source}:{number}: expected a zero-argument method on a dynamic Proc")
+    return EntryCall(
+        module_name(proc.source), f"proc_{method}", f"{cpu}.curr_proc.{method}",
+        [], True, False, False, current_proc_cpu=cpu,
+    )
+
+
 def flow_paths(source, flows, indentation, root, invocation, imports, objects):
     calls = {root: invocation}
     dependencies = {}
@@ -118,21 +149,31 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects):
         flow = FLOW.fullmatch(line.text)
         if line.indent != indentation or not flow:
             raise ValueError(
-                f"{source}:{line.number}: expected an indented object.operation: object.operation"
+                f"{source}:{line.number}: expected an indented object.operation or "
+                "cpu.curr_proc.operation with an object.operation dependency"
             )
-        child = flow[1], flow[2]
-        parent = flow[3], flow[4]
+        target, current_proc, method = flow[1], flow[2], flow[3]
+        child = target + (current_proc or ""), method
+        parent = flow[4], flow[5]
         if child == root:
             raise ValueError(f"{source}:{line.number}: entry cannot depend on another operation")
         if child in calls:
             raise ValueError(f"{source}:{line.number}: duplicate dependency for {'.'.join(child)}")
-        if child[0] == parent[0]:
+        if current_proc:
+            calls[child] = resolve_current_proc_call(
+                source, line.number, target, method, parent[0], imports, objects,
+            )
+        elif child[0] == parent[0]:
             raise ValueError(f"{source}:{line.number}: use nexthop between methods of the same object")
-        calls[child] = resolve_entry_call(source, line.number, *child, "", imports, objects)
+        else:
+            calls[child] = resolve_entry_call(source, line.number, *child, "", imports, objects)
         dependencies[child] = parent, line.number
 
     reachable = {}
-    for start in calls:
+    for start, call in calls.items():
+        if call.current_proc_cpu:
+            reachable[start] = {start: True}
+            continue
         object_name, method = start
         operations = objects[object_name].operations
         methods = {}
@@ -182,7 +223,7 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects):
         leaves = [key for key, terminal in reachable[start].items() if terminal and key not in stops]
         if leaves or not stops:
             leaf = leaves[0] if len(leaves) == 1 else start
-            programs.append(("_".join(leaf), (*paths[start], FlowSegment(call))))
+            programs.append(("_".join(leaf).replace(".", "_"), (*paths[start], FlowSegment(call))))
     return programs
 
 
@@ -251,11 +292,14 @@ def translate_main(source, program):
         return segment.call.has_nexthop and segment.boundary != segment.call.label
 
     follow_hops = any(needs_step(segment) for segment in program.segments)
+    uses_current_proc = any(segment.call.current_proc_cpu for segment in program.segments)
     imports = {}
     for segment in program.segments:
         call = segment.call
         binding = f"{call.binding}'step" if needs_step(segment) else call.binding
         imports.setdefault(call.module, set()).add(binding)
+    if uses_current_proc:
+        imports.setdefault("ProcAllocator", set()).add("proc_allocator_get")
     qualified = "qualified " if len(imports) > 1 else ""
     operation_imports = "\n".join(
         f"import {qualified}{module} ({', '.join(sorted(bindings))})"
@@ -269,6 +313,10 @@ def translate_main(source, program):
         if call.arguments:
             arguments = " ".join(f"({argument})" for argument in call.arguments)
             invocation = f"({invocation} {arguments})"
+        if call.current_proc_cpu:
+            invocation = load_template("current-proc", fragment=True).substitute(
+                cpu=call.current_proc_cpu, operation=invocation, label=haskell_string(call.label),
+            )
         if follow_hops:
             label = haskell_string(call.label)
             action = f"snd <$> {invocation}" if needs_step(segment) else f"Nothing <$ {invocation}"
@@ -288,7 +336,8 @@ def translate_main(source, program):
         operation_imports=operation_imports,
         entry=entry,
         contention_vector=program.contention_vector,
-        enum_import="import qualified Gv\n" if uses_enums else "",
+        state_imports=", gets" if uses_current_proc else "",
+        qualified_gv_import="import qualified Gv\n" if uses_enums or uses_current_proc else "",
         flow_import="import OperationHooks (FlowStep(..), runFlow)\n" if follow_hops else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",

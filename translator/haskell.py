@@ -95,6 +95,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     object_name = source.stem
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
+    dynamic = spec.instance == "dynamic"
     visibility = operation.visibility or spec.visibility or "FULLSCOPE_CV"
     qualified_imports.add("Runtime.Contention")
     guards = []
@@ -129,6 +130,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         "otherwise",
         "error",
     }
+    if dynamic:
+        local_names.add("receiver")
     local_names.update(
         f"{prefix}{index}"
         for index in range(len(operation.branches))
@@ -139,6 +142,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     }
     bindings = arguments.copy()
     object_field = f"Gv.{source.stem}"
+
+    def self_at(gv):
+        return "receiver" if dynamic else f"({object_field} {gv})"
 
     def type_reference(type_name):
         if type_name != own_module and type_name in imported_types:
@@ -212,7 +218,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                         if target not in spec.imports:
                             fail(f"object {target} needs a direct import")
                         target_spec = objects[target]
-                    if target_spec.instance != "singleton":
+                    if (
+                        target_spec.instance != "singleton"
+                        and (token["object"] != "self" or is_call)
+                    ):
                         fail(f"{target} has no singleton instance")
                     if is_call:
                         query = target_spec.operations.get(field)
@@ -235,7 +244,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                         else:
                             fail(f"{text} is only allowed in a snapshot expression")
                         text = f"(Gv.{target}_{field} {owner})"
-                    reads_state = True
+                    reads_state |= target_spec.instance == "singleton"
                 qualified_imports.add("Gv")
                 if has_postfix("["):
                     index = take_postfix("[", "]").strip()
@@ -280,7 +289,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         return "".join(pieces), reads_state
 
     def contract_expression(line, value, snapshot):
-        return expression(line, value, f"({object_field} {snapshot})", snapshot=snapshot)
+        return expression(line, value, self_at(snapshot), snapshot=snapshot)
 
     def contract_condition(line, snapshot):
         if re.match(r"CV\b", line.text):
@@ -351,6 +360,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     def render_action(line):
         assignment = ASSIGNMENT.fullmatch(line.text)
         if assignment:
+            if dynamic:
+                raise ValueError(f"{source}:{line.number}: dynamic methods can only read self")
             field, index, value = assignment.groups()
             if field not in fields:
                 raise ValueError(f"{source}:{line.number}: unknown field {field}")
@@ -400,7 +411,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             target_module = module_name(target_source)
             qualified_imports.add(target_module)
             args = call_arguments(source, line.number, parameters)
-            rendered_args = [expression(line, arg, "self") for arg in args]
+            rendered_args = [
+                expression(line, arg, "receiver" if dynamic else "self") for arg in args
+            ]
             invocation = " ".join(
                 [
                     f"{target_module}.{target}_{method}",
@@ -412,7 +425,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 return rf"gets {object_field} >>= \self -> {invocation}"
             return invocation
 
-        value, reads_self = expression(line, line.text, f"({object_field} gv)")
+        value, reads_self = expression(line, line.text, self_at("gv"))
         if reads_self:
             state_imports.add("gets")
             return rf"gets $ \gv -> {value}"
@@ -569,9 +582,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         )
 
     argument_types = [kind.render(type_reference) for kind in operation.arguments.values()]
+    binding_args = list(arguments.values())
+    if dynamic:
+        argument_types.insert(0, own_module)
+        binding_args.insert(0, "receiver")
     result_type = operation.result.render(type_reference)
     public_signature = " -> ".join([*argument_types, f"StateT Gv IO {result_type}"])
-    binding_args = "".join(f" {arg}" for arg in arguments.values())
+    binding_args = "".join(f" {arg}" for arg in binding_args)
     exports = f"{name}, {query_name}" if operation.query else name
     wrapper = ""
     signature = public_signature
@@ -607,7 +624,7 @@ def translate(spec, objects=None):
         objects = {**load_objects(spec.imports), spec.source.stem: spec}
     module = module_name(spec.source)
     type_exports = ", ".join([f"{module}(..)", *spec.aliases])
-    if spec.instance == "dynamic":
+    if spec.instance == "dynamic" and not spec.operations:
         return load_template("type-only").substitute(
             source=spec.source.name, module=module, type_exports=type_exports
         )

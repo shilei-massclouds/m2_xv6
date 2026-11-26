@@ -1,8 +1,8 @@
 -- Generated from $source
 $operation_imports
-${void_import}import Control.Monad.State.Strict (evalStateT)
+${void_import}import Control.Monad.State.Strict (evalStateT$state_imports)
 import Gv (initialGv)
-${enum_import}${flow_import}import Runtime.Contention ($contention_vector)
+${qualified_gv_import}${flow_import}import Runtime.Contention ($contention_vector)
 import Runtime.Result ($result_imports)
 
 main :: IO ()

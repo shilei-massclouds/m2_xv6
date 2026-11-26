@@ -1,0 +1,10 @@
+(do
+    current <- gets (Gv.${cpu}_curr_proc . Gv.$cpu)
+    case current of
+        Nothing -> pure ()
+        Just ref -> do
+            slot <- ProcAllocator.proc_allocator_get ref
+            case slot of
+                Nothing -> error ($label ++ ": empty process slot " ++ show ref)
+                Just proc -> () <$$ $operation proc
+    )
