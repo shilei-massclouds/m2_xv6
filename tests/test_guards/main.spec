@@ -15,6 +15,14 @@ remote_enable_while_locked:
     entry: spin_lock.enable_remote_while_held()
     expect_result: Err("cannot enable competitors under protection for \"spin_lock\"")
 
+spin_lock_double_release:
+    entry: spin_lock.release_twice()
+    expect_result: Err("cannot release Target \"spin_lock\" from [Global]")
+
+spin_lock_release_wrong_target:
+    entry: spin_lock.try_release_from_worker()
+    expect_result: Err("cannot release Target \"worker\" from [Target \"spin_lock\",Global]")
+
 smp_atomic_object_guards:
     contention_vector: zeroCV
     entry: spin_lock.check_smp_atomic()

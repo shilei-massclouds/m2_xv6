@@ -59,6 +59,23 @@ enable_remote_while_held() -> ():
         RemoteCpus.enable()
     ensures:
 
+release_twice() -> ():
+    guards:
+        GuardSpinLock(self)
+    requires:
+    actions:
+        SpinLock.release(self)
+        SpinLock.release(self)
+    ensures:
+
+try_release_from_worker() -> ():
+    guards:
+        GuardSpinLock(self)
+    requires:
+    actions:
+        worker.release_without_own_lock()
+    ensures:
+
 check_smp_atomic() -> ():
     requires:
     actions:

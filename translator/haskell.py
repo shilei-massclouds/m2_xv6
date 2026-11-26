@@ -394,6 +394,16 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         if sync_call:
             primitive, method, parameters = sync_call.groups()
             sync_name = f"{primitive}.{method}"
+            if sync_name == "SpinLock.release":
+                if parameters.strip() != "self":
+                    raise ValueError(f"{source}:{line.number}: expected SpinLock.release(self)")
+                qualified_imports.add("Runtime.SyncPrimitives")
+                release = "Runtime.SyncPrimitives.spinLockRelease"
+                if dynamic:
+                    state_imports.add("gets")
+                    qualified_imports.add("Gv")
+                    return f"gets (Gv.flowTarget . Gv.activeFlow) >>= {release}"
+                return f"{release} {haskell_string(object_name)}"
             if sync_name not in SYNC_PRIMITIVES:
                 raise ValueError(
                     f"{source}:{line.number}: unknown sync primitive {sync_name}"

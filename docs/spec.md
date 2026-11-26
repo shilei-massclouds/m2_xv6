@@ -223,9 +223,13 @@ object. On entry, each operation acquires the object guards in declaration
 order, then any guards declared by that operation in declaration order.
 
 `GuardSpinLock(self)` adds global protection to the two local components and
-protection for `self` to the two remote components. `GuardSmpAtomic(self)`
-decrements all four components and pushes target protection for `self` onto all
-four stacks. Its release pops those entries and increments the four components.
+protection for `self` to the two remote components. `SpinLock.release(self)`
+is an action that pops `self` from both remote stacks and increments the two
+remote counts. Both stack tops must match `self`. The guard uses the same
+unlocking logic and restores its local protections on exit.
+`GuardSmpAtomic(self)` decrements all four components and pushes target
+protection for `self` onto all four stacks. Its release pops those entries and
+increments the four components.
 
 Declare an optional `visibility` before `props` to set the default for every
 operation on an object. An operation can override it before its first `requires`.

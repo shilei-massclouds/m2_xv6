@@ -47,3 +47,9 @@ ap_handoff_with_empty_queue:
         ap.start_wait: scheduler_cases.after_boot
         ap.curr_proc.start: ap.sched_loop
     expect_result: Ok
+
+bp_handoff_releases_proc_lock:
+    entry: bp.start()
+    flows:
+        bp.curr_proc.start: bp.sched_loop
+    expect_result: Ok

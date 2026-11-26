@@ -15,6 +15,8 @@ start() -> ():
     requires:
         self.state == FlowState.Running
     actions:
+        SpinLock.release(self)
         # Todo: do sth.
         ()
     ensures:
+        CV == (0, 0, 1, 1)

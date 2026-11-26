@@ -1,6 +1,7 @@
 module Runtime.SyncPrimitives
     ( Guard(acquire)
     , guardSpinLock
+    , spinLockRelease
     , guardSmpAtomic
     , localIrqEnable
     , localIrqDisable
@@ -44,6 +45,17 @@ remoteCpusEnable = updateCV $ \current -> current
     , remoteTasks = expose (remoteTasks current)
     }
 
+spinLockRelease :: String -> StateT Gv IO ()
+spinLockRelease target = updateCV (releaseSpinLock target)
+
+releaseSpinLock :: String -> ContentionVector -> ContentionVector
+releaseSpinLock target current = current
+    { remoteIrq = unprotect protection (remoteIrq current)
+    , remoteTasks = unprotect protection (remoteTasks current)
+    }
+  where
+    protection = Target target
+
 guardSpinLock :: String -> Guard
 guardSpinLock target = Guard $ do
     savedIrq <- gets (localIrq . cv)
@@ -54,11 +66,9 @@ guardSpinLock target = Guard $ do
         , remoteIrq = protect protection (remoteIrq current)
         , remoteTasks = protect protection (remoteTasks current)
         }
-    pure $ updateCV $ \current -> current
+    pure $ updateCV $ \current -> (releaseSpinLock target current)
         { localIrq = savedIrq
         , localTasks = expose (localTasks current)
-        , remoteIrq = unprotect protection (remoteIrq current)
-        , remoteTasks = unprotect protection (remoteTasks current)
         }
 
 guardSmpAtomic :: String -> Guard

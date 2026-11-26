@@ -15,3 +15,10 @@ check() -> ():
     actions:
         ()
     ensures:
+
+release_without_own_lock() -> ():
+    visibility: CPUSCOPE_CV
+    requires:
+    actions:
+        SpinLock.release(self)
+    ensures:
