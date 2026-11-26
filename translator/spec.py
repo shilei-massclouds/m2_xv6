@@ -20,6 +20,7 @@ NEXT_HOP = re.compile(rf"nexthop:\s*(?:self\.)?({IDENTIFIER})\((.*)\)")
 VISIBILITIES = {
     "FULLSCOPE_CV": "fullScopeCV",
     "CPUSCOPE_CV": "cpuScopeCV",
+    "TASKPRIVATE_CV": "taskPrivateCV",
 }
 STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"

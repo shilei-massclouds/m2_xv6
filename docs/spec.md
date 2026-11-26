@@ -250,8 +250,10 @@ increments the four components.
 Declare an optional `visibility` before `props` to set the default for every
 operation on an object. An operation can override it before its first `requires`.
 When neither declares a visibility, the operation uses `FULLSCOPE_CV`.
-`FULLSCOPE_CV` is `(1, 1, 1, 1)` and `CPUSCOPE_CV` is `(1, 1, 0, 0)`, in
-the same order as `Gv.cv`. Each callee uses its own resolved visibility.
+`FULLSCOPE_CV` is `(1, 1, 1, 1)`, `CPUSCOPE_CV` is `(1, 1, 0, 0)`, and
+`TASKPRIVATE_CV` is `(0, 0, 0, 0)`, in the same order as `Gv.cv`.
+`TASKPRIVATE_CV` excludes all four domains from the method's contention check.
+Each callee uses its own resolved visibility.
 
 After acquiring guards, `enter` takes the componentwise minimum of the current
 `Gv.cv` and the visibility vector. Each resulting count must be at most zero.

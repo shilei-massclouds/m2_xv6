@@ -48,8 +48,8 @@ ap_handoff_with_empty_queue:
         ap.curr_proc.start: ap.sched_loop
     expect_result: Ok
 
-bp_proc_start_exposes_remote_competition:
+bp_proc_enters_user_mode:
     entry: bp.start()
     flows:
         bp.curr_proc.start: bp.sched_loop
-    expect_result: Err("Contention invariant violated for first_proc_flag.check_and_off:\n    violated domains: remoteIrq, remoteTasks")
+    expect_result: Ok

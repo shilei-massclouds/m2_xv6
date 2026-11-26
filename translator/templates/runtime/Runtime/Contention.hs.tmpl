@@ -7,6 +7,7 @@ module Runtime.Contention
     , initialCV
     , fullScopeCV
     , cpuScopeCV
+    , taskPrivateCV
     , cvLevels
     , protect
     , unprotect
@@ -35,9 +36,10 @@ data ContentionVector = ContentionVector
 
 data Visibility = Visibility !Int !Int !Int !Int
 
-fullScopeCV, cpuScopeCV :: Visibility
-fullScopeCV = Visibility 1 1 1 1
-cpuScopeCV  = Visibility 1 1 0 0
+fullScopeCV, cpuScopeCV, taskPrivateCV :: Visibility
+fullScopeCV   = Visibility 1 1 1 1
+cpuScopeCV    = Visibility 1 1 0 0
+taskPrivateCV = Visibility 0 0 0 0
 
 instance Show ContentionVector where
     show = show . cvLevels

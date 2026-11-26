@@ -4,6 +4,8 @@ import ../flows/proc.spec
 props:
 
 run(tf: TrapFrame) -> TrapFrame:
+    visibility: TASKPRIVATE_CV
+
     requires:
     actions:
         # Todo: check tf returned from Kernel.

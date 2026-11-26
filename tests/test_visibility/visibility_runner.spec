@@ -18,6 +18,16 @@ method_scope() -> ():
         method_scoped.cpu_scope()
     ensures:
 
+task_private_scope() -> ():
+    requires:
+    actions:
+        LocalIrq.enable()
+        LocalMultiTasks.enable()
+        RemoteCpus.enable()
+        method_scoped.task_private_scope()
+    ensures:
+        CV == (1, 1, 1, 1)
+
 unmarked_sibling() -> ():
     requires:
     actions:

@@ -39,6 +39,8 @@ start() -> ():
     nexthop: self.userret(tf)
 
 init_first(first: Bool) -> ():
+    visibility: TASKPRIVATE_CV
+
     requires:
         first == True
     actions:
@@ -52,6 +54,8 @@ init_first(first: Bool) -> ():
     ensures:
 
 kexec() -> ():
+    visibility: TASKPRIVATE_CV
+
     requires:
     actions:
         # Todo: load the initial user program.
@@ -59,6 +63,8 @@ kexec() -> ():
     ensures:
 
 userret(tf: TrapFrame) -> TrapFrame:
+    visibility: TASKPRIVATE_CV
+
     requires:
         self.state == FlowState.Running
         self.priv == Privilege.Kernel
@@ -71,6 +77,8 @@ userret(tf: TrapFrame) -> TrapFrame:
         self.priv == Privilege.User
 
 uservec(tf: TrapFrame) -> ():
+    visibility: TASKPRIVATE_CV
+
     requires:
         self.state == FlowState.Running
         self.priv == Privilege.User

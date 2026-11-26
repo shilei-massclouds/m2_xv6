@@ -10,6 +10,10 @@ method_scope_allows_remote_contention:
     entry: visibility_runner.method_scope()
     expect_result: Ok
 
+task_private_scope_allows_contention_in_all_domains:
+    entry: visibility_runner.task_private_scope()
+    expect_result: Ok
+
 unmarked_sibling_checks_remote_contention:
     contention_vector: zeroCV
     entry: visibility_runner.unmarked_sibling()
