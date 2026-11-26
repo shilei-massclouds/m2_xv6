@@ -22,18 +22,17 @@ start() -> ():
         io.printk()
         let init_ref = proc_allocator.alloc()
         self.publish_init(init_ref)
+        self.inited = True
 
         # bp will never be preempted.
         Preemption.disable()
         # marker: cpu competitors will appear.
         RemoteCpus.enable()
-        smp_started.notify()
-
         # marker: local task competitors will appear.
         LocalMultiTasks.enable()
 
-        self.inited = True
-        # Next hop: sched_loop
+        # notify other aps
+        smp_started.notify()
         ()
     ensures:
         self.state == FlowState.Running
