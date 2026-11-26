@@ -13,7 +13,7 @@ notify() -> ():
     ensures:
         self.started == True
 
-wait() -> Bool:
+query wait() -> Bool:
     requires:
     actions:
         self.started

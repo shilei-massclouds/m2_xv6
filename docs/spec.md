@@ -25,6 +25,11 @@ from `A`. Each destination takes zero arguments, and the root takes the
 arguments from `entry:`. Each destination has one dependency. Rows can refer to
 parents declared later in the section.
 
+An optional `recursion_limit:` after `entry:` sets how many times each
+`object.method` can run as a flow step, including its first execution. It takes a
+positive integer and defaults to `1`. Each executable starts its own counts and
+reports an error before entering a step that would exceed the limit.
+
 Each executable passes the same `Gv` through its calls. The example builds
 `main_bp_sched_loop` for BP's local continuation and `main_ap_sched_loop` for
 the dependency that enters AP after `bp.start`. A block with only `entry:` uses

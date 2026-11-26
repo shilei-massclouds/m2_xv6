@@ -72,3 +72,36 @@ call_once() -> ():
         ()
     ensures:
         selected == 1
+
+cycle_first() -> ():
+    requires:
+        self.selected == 0
+    actions:
+        self.selected = 1
+        ()
+    ensures:
+    nexthop: cycle_second()
+
+    requires:
+        self.selected == 3
+    actions:
+        ()
+    ensures:
+
+cycle_second() -> ():
+    requires:
+        self.selected == 1
+    actions:
+        self.selected = 2
+        ()
+    ensures:
+    nexthop: cycle_third()
+
+cycle_third() -> ():
+    requires:
+        self.selected == 2
+    actions:
+        self.selected = 3
+        ()
+    ensures:
+    nexthop: cycle_first()

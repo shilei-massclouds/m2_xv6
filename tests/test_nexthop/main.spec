@@ -24,3 +24,14 @@ ordinary_call_returns_result:
     contention_vector: zeroCV
     entry: probe.call_once()
     expect_result: Ok
+
+cycle_hits_default_recursion_limit:
+    contention_vector: zeroCV
+    entry: probe.cycle_first()
+    expect_result: Err("recursion limit reached before probe.cycle_first (limit: 1)")
+
+cycle_finishes_with_raised_limit:
+    contention_vector: zeroCV
+    entry: probe.cycle_first()
+    recursion_limit: 2
+    expect_result: Ok

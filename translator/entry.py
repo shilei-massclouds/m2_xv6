@@ -32,6 +32,7 @@ class FlowSegment:
 class EntryProgram:
     contention_vector: str
     segments: tuple[FlowSegment, ...]
+    recursion_limit: int
     result_check: str = ""
 
 
@@ -206,6 +207,14 @@ def entry_programs(source, lines, imports, objects):
         )
         contention_vector = initializer[1]
 
+        recursion_limit = 1
+        if tail and tail[0].text.startswith("recursion_limit:"):
+            limit = tail.pop(0)
+            value = re.fullmatch(r"recursion_limit:\s*([1-9][0-9]*)", limit.text)
+            if limit.indent != indentation or not value:
+                raise ValueError(f"{source}:{limit.number}: expected recursion_limit: positive integer")
+            recursion_limit = int(value[1])
+
         expected = ""
         if tail and tail[-1].indent == indentation and tail[-1].text.startswith("expect_result:"):
             expected = result_expectation(source, tail.pop())
@@ -233,7 +242,7 @@ def entry_programs(source, lines, imports, objects):
                     suffix += 1
                 result_name = program_name
             result_check = f"checkResult {haskell_string(result_name)} {expected}" if expected else ""
-            programs[program_name] = EntryProgram(contention_vector, path, result_check)
+            programs[program_name] = EntryProgram(contention_vector, path, recursion_limit, result_check)
     return programs
 
 
@@ -269,7 +278,7 @@ def translate_main(source, program):
             invocation = f"(FlowStep {label} ({action}), {boundary})"
         invocations.append(invocation)
     if follow_hops:
-        entry = f"(runFlow [{', '.join(invocations)}])"
+        entry = f"(runFlow {program.recursion_limit} [{', '.join(invocations)}])"
     else:
         entry = invocations[0] if len(invocations) == 1 else f"({' >> '.join(invocations)})"
     returns_unit = follow_hops or program.segments[-1].call.returns_unit

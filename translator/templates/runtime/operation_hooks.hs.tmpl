@@ -3,6 +3,7 @@ module OperationHooks (withOperation, FlowStep(..), runFlow) where
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State.Strict (StateT, gets)
+import qualified Data.Map.Strict as Map
 import Gv (Gv(cv))
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
 import Runtime.SyncPrimitives (Guard, acquire)
@@ -32,12 +33,20 @@ withOperation object operation visibility guards protectedBy action = do
 
 data FlowStep = FlowStep String (StateT Gv IO (Maybe FlowStep))
 
-runFlow :: [(FlowStep, Maybe String)] -> StateT Gv IO ()
-runFlow [] = pure ()
-runFlow ((FlowStep name action, boundary) : rest) = do
-    next <- action
-    if boundary == Just name
-        then runFlow rest
-        else case next of
-            Just step -> runFlow ((step, boundary) : rest)
-            Nothing -> pure ()
+runFlow :: Integer -> [(FlowStep, Maybe String)] -> StateT Gv IO ()
+runFlow limit = go Map.empty
+  where
+    go _ [] = pure ()
+    go visits ((FlowStep name action, boundary) : rest)
+        | count >= limit =
+            error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
+        | otherwise = do
+            next <- action
+            let updated = Map.insert name (count + 1) visits
+            if boundary == Just name
+                then go updated rest
+                else case next of
+                    Just step -> go updated ((step, boundary) : rest)
+                    Nothing -> pure ()
+      where
+        count = Map.findWithDefault 0 name visits

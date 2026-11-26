@@ -34,3 +34,8 @@ ap_rechecks_start:
     contention_vector: zeroCV
     entry: scheduler_cases.ap_rechecks_start()
     expect_result: Ok
+
+ap_wait_hits_recursion_limit:
+    contention_vector: zeroCV
+    entry: ap.start_wait()
+    expect_result: Err("recursion limit reached before ap.start_wait (limit: 1)")

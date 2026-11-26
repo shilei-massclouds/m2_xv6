@@ -75,10 +75,10 @@ ap_scheduled_init() -> ():
 ap_rechecks_start() -> ():
     requires:
     actions:
-        ap.poll_start()
+        ap.start_wait()
         self.ap_is_waiting()
         bp.start()
-        ap.poll_start()
+        ap.start_wait()
     ensures:
         ap.state == FlowState.Running
         ap.inited == False

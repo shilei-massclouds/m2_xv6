@@ -14,39 +14,25 @@ props:
 # Entry
 start_wait() -> ():
     requires:
-        self.state == FlowState.Running
-    actions:
-        self.poll_start()
-
-        ()
-    ensures:
-        # The entry path runs bp.start before this check.
-        self.state == FlowState.Running
-    nexthop: init_once()
-
-poll_start() -> ():
-    requires:
+        smp_started.wait() == True
         self.state == FlowState.Running || self.state == FlowState.BusyCheck
-    actions:
-        let ready = smp_started.wait()
-        self.update_wait_state(ready)
-    ensures:
-        (ready && self.state == FlowState.Running) || (ready == False && self.state == FlowState.BusyCheck)
-
-update_wait_state(ready: Bool) -> ():
-    requires:
-        ready == True
     actions:
         self.state = FlowState.Running
         ()
     ensures:
+        smp_started.wait() == True
+        self.state == FlowState.Running
+    nexthop: init_once()
 
     requires:
-        ready == False
+        smp_started.wait() == False
+        self.state == FlowState.Running || self.state == FlowState.BusyCheck
     actions:
         self.state = FlowState.BusyCheck
         ()
     ensures:
+        self.state == FlowState.BusyCheck
+    nexthop: start_wait()
 
 # Entry
 init_once() -> ():
