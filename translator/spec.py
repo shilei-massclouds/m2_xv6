@@ -9,10 +9,11 @@ TYPE_NAME = r"[A-Z][A-Za-z0-9_]*"
 ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*({TYPE_NAME}(?:\s*\|\s*{TYPE_NAME})*)")
 TYPE_ALIAS = re.compile(rf"type\s+({TYPE_NAME})\s*=\s*(.+)")
 STRUCT = re.compile(rf"struct\s+({TYPE_NAME}):")
-INSTANCE = re.compile(r"instance:\s*(singleton|dynamic)")
+INSTANCE = re.compile(r"instance:\s*(singleton|dynamic|abstract)")
 DECLARATION = re.compile(rf"({IDENTIFIER}):\s*(.+)")
 FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
 IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
+EXTENDS = re.compile(r"extends\s+([A-Za-z0-9_./-]+\.spec)")
 OPERATION = re.compile(rf"(?:(query)\s+)?({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
@@ -83,6 +84,7 @@ class Branch:
 
 @dataclass
 class Operation:
+    source: Path
     name: str
     query: bool
     arguments: dict[str, SpecType]
@@ -102,6 +104,7 @@ class Field:
     kind: SpecType
     default: str | None
     number: int
+    source: Path
 
 
 @dataclass
@@ -117,6 +120,7 @@ class ObjectSpec:
     structs: dict[str, dict[str, Field]]
     fields: dict[str, Field]
     operations: dict[str, Operation]
+    parent: Path | None
 
 
 def parse_type(source, number, text):
@@ -221,7 +225,7 @@ def call_arguments(source, number, parameters):
     return args
 
 
-def parse_spec(source):
+def parse_spec(source, *, abstract=False):
     imports, lines = read_spec(source)
     index = 0
 
@@ -289,11 +293,32 @@ def parse_spec(source):
                 break
         return visibility, sections
 
+    parent = None
+    if lines and lines[0].text.split()[0] == "extends":
+        declaration, number = take(0, EXTENDS, "extends path/to/parent.spec")
+        if abstract:
+            raise ValueError(f"{source}:{number}: an abstract specification cannot extend another")
+        target = (source.parent / declaration[1]).resolve()
+        if not target.is_file():
+            raise ValueError(f"{source}:{number}: missing parent specification {declaration[1]}")
+        parent = parse_spec(target, abstract=True)
+        for name, path in parent.imports.items():
+            if imports.setdefault(name, path) != path:
+                raise ValueError(f"{source}:{number}: conflicting import {name} from parent {target}")
+
     instance = "singleton"
-    if lines and lines[0].text.startswith("instance:"):
-        declaration, _ = take(0, INSTANCE, "instance: singleton or dynamic")
+    if index < len(lines) and lines[index].text.startswith("instance:"):
+        declaration, _ = take(0, INSTANCE, "instance: singleton, dynamic, or abstract")
         instance = declaration[1]
+    if abstract and instance != "abstract":
+        raise ValueError(f"{source}: an extends target must declare instance: abstract")
+    if not abstract and instance == "abstract":
+        raise ValueError(f"{source}: use extends to reference an abstract specification")
+    if parent and instance != "singleton":
+        raise ValueError(f"{source}: only a singleton specification can extend an abstract specification")
     object_visibility, object_sections = metadata(0, {"guards", "types", "initial_cv"})
+    if abstract and (object_visibility is not None or object_sections):
+        raise ValueError(f"{source}: an abstract specification can declare only imports, props, and methods")
     initial_cv = None
     if "initial_cv" in object_sections:
         rows = object_sections["initial_cv"]
@@ -318,7 +343,7 @@ def parse_spec(source):
         name, type_name, default = declaration.groups()
         if name in fields:
             raise ValueError(f"{source}:{line.number}: duplicate field {name}")
-        fields[name] = Field(parse_type(source, line.number, type_name), default, line.number)
+        fields[name] = Field(parse_type(source, line.number, type_name), default, line.number, source)
 
     type_lines = iter(object_sections.get("types", []))
     line = next(type_lines, None)
@@ -348,11 +373,12 @@ def parse_spec(source):
             continue
         line = next(type_lines, None)
 
-    take(0, re.compile("props:"), "props:")
-    fields = {}
-    while index < len(lines) and lines[index].indent == 4:
-        add_field(fields, lines[index])
-        index += 1
+    fields = parent.fields.copy() if parent else {}
+    if parent is None or (index < len(lines) and lines[index].text == "props:"):
+        take(0, re.compile("props:"), "props:")
+        while index < len(lines) and lines[index].indent == 4:
+            add_field(fields, lines[index])
+            index += 1
     operations = {}
     if instance == "dynamic" and (object_visibility is not None or "guards" in object_sections):
         raise ValueError(f"{source}: object visibility and guards require a singleton instance")
@@ -361,7 +387,7 @@ def parse_spec(source):
             0, OPERATION, "an operation signature (op(arg: Type) -> Type:)"
         )
         query, name, parameters, result = header.groups()
-        if name in operations:
+        if name in operations or (parent and name in parent.operations):
             raise ValueError(f"{source}:{number}: duplicate operation {name}")
         arguments = {}
         for parameter in parameters.split(",") if parameters.strip() else []:
@@ -392,9 +418,11 @@ def parse_spec(source):
         if instance == "dynamic" and query:
             raise ValueError(f"{source}:{number}: dynamic methods do not support query")
         operations[name] = Operation(
-            name, query is not None, arguments, parse_type(source, number, result),
+            source, name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,
         )
+    if parent:
+        operations.update(parent.operations)
     if not operations and instance == "singleton":
         raise ValueError(f"{source}: expected at least one operation")
     for operation in operations.values():
@@ -405,7 +433,7 @@ def parse_spec(source):
             target = operations.get(hop.method)
             if target is None or len(target.arguments) != len(hop.arguments):
                 raise ValueError(
-                    f"{source}:{hop.number}: nexthop {hop.method} must match a method on the same object"
+                    f"{operation.source}:{hop.number}: nexthop {hop.method} must match a method on the same object"
                 )
     return ObjectSpec(
         source,
@@ -419,6 +447,7 @@ def parse_spec(source):
         structs,
         fields,
         operations,
+        parent.source if parent else None,
     )
 
 
@@ -442,10 +471,10 @@ def load_objects(imports):
             for line in operation.protected_by:
                 if line.text not in objects:
                     raise ValueError(
-                        f"{spec.source}:{line.number}: unknown protected_by object {line.text}"
+                        f"{operation.source}:{line.number}: unknown protected_by object {line.text}"
                     )
                 if objects[line.text].instance != "singleton":
-                    raise ValueError(f"{spec.source}:{line.number}: protected_by needs a singleton object")
+                    raise ValueError(f"{operation.source}:{line.number}: protected_by needs a singleton object")
     return dict(sorted(objects.items()))
 
 

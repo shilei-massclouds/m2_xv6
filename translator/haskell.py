@@ -95,9 +95,9 @@ def struct_prefix(name):
 
 
 def render_operation(spec, operation, state_imports, qualified_imports, objects):
-    source = spec.source
+    source = operation.source
     fields = spec.fields
-    object_name = source.stem
+    object_name = spec.source.stem
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
     dynamic = spec.instance == "dynamic"
@@ -116,7 +116,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
 
     scope = visible_specs(spec, objects)
     enums = visible_enums(scope)
-    own_module = module_name(source)
+    own_module = module_name(spec.source)
     imported_types = {module_name(item.source) for item in scope} | enums.keys()
     imported_types.update(alias for item in scope for alias in item.aliases)
     value_records = {
@@ -153,7 +153,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         arg: f"{arg}'" if arg in local_names else arg for arg in operation.arguments
     }
     bindings = arguments.copy()
-    object_field = f"Gv.{source.stem}"
+    object_field = f"Gv.{object_name}"
 
     def self_at(gv):
         if active_proc:
@@ -384,7 +384,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             rendered, _ = expression(line, value, "self")
             state_imports.add("state")
             qualified_imports.add("Gv")
-            selector = f"Gv.{source.stem}_{field}"
+            selector = f"Gv.{object_name}_{field}"
             field_value = "updated"
             if index is not None:
                 position, _ = expression(line, index.strip(), "self")
@@ -433,8 +433,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         if call:
             target, method, parameters = call.groups()
             if target == "self":
-                target = source.stem
-            target_source = source if target == source.stem else spec.imports.get(target)
+                target = object_name
+            target_source = spec.source if target == object_name else spec.imports.get(target)
             if target_source is None:
                 raise ValueError(
                     f"{source}:{line.number}: object {target} needs a direct import"
@@ -832,9 +832,9 @@ def translate_global(source, specs):
                 if spec.instance == "dynamic":
                     continue
                 raise ValueError(
-                    f"{spec.source}:{field.number}: missing default for {field_name}"
+                    f"{field.source}:{field.number}: missing default for {field_name}"
                 )
-            value = constant_expression(spec.source, field.number, field.default, enums)
+            value = constant_expression(field.source, field.number, field.default, enums)
             defaults.append(f"{selector} = {value}")
         objects.append(record(module, fields, "Eq, Show"))
         initializer = module + (" {" + ", ".join(defaults) + "}" if defaults else "")

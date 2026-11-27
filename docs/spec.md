@@ -143,10 +143,21 @@ the active slot through `self` and write field assignments back to that slot. Th
 instance.
 
 Put imports before the rest of a specification. Resolve relative paths from
-the importing file. A cross-object call needs a direct import in its own file.
+the importing file. A cross-object call needs the target in the object's imports.
 The file stem supplies the object name, so `import data/obj0.spec` makes `obj0`
 available. `main.spec` must directly import the object named in `entry`.
 Arguments to the entry are constant expressions. Its result is discarded.
+
+An abstract specification declares `instance: abstract` and supplies shared
+fields and methods. Put `extends path/to/parent.spec` after the imports in a
+singleton specification to inherit them. The translator combines the parent's
+fields, methods, and imports with the child's before checking `nexthop` and
+generating Haskell. The child can omit `props:` when it adds no fields. Each
+concrete child gets its own fields and methods in the generated code, with
+`self` referring to that child. Declare object-level settings such as
+`initial_cv`, `visibility`, and `guards` on the concrete child. The translator
+accepts one abstract parent per child and rejects duplicate field or method
+names.
 
 ## Operation branches
 

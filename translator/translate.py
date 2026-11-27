@@ -17,7 +17,9 @@ from .spec import load_objects, parse_spec, read_spec
 
 
 def make_dependencies(objects, programs, interleaved):
-    sources = " ".join(relpath(spec.source) for spec in objects.values())
+    dependencies = {spec.source for spec in objects.values()}
+    dependencies.update(spec.parent for spec in objects.values() if spec.parent is not None)
+    sources = " ".join(sorted(relpath(path) for path in dependencies))
     modules = " ".join(f"{name}.hs" for name in objects)
     # Empty rules let Make refresh the import list when a dependency is removed.
     removed_sources = f"\n{sources}:\n" if sources else ""
