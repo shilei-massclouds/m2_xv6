@@ -12,11 +12,11 @@ if not __package__:
 
 from .entry import entry_programs, translate_main
 from .haskell import translate, translate_global
-from .interleave import interleaved_programs
+from .interleave import interleaved_programs, third_order_programs
 from .spec import load_objects, parse_spec, read_spec
 
 
-def make_dependencies(objects, programs, interleaved):
+def make_dependencies(objects, programs, interleaved, delayed):
     dependencies = {spec.source for spec in objects.values()}
     dependencies.update(spec.parent for spec in objects.values() if spec.parent is not None)
     sources = " ".join(sorted(relpath(path) for path in dependencies))
@@ -26,7 +26,8 @@ def make_dependencies(objects, programs, interleaved):
     return (
         f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n"
         f"PROGRAMS1 := {' '.join(programs)}\n"
-        f"PROGRAMS2 := {' '.join(interleaved)}\n{removed_sources}"
+        f"PROGRAMS2 := {' '.join(interleaved)}\n"
+        f"PROGRAMS3 := {' '.join(delayed)}\n{removed_sources}"
     )
 
 
@@ -58,9 +59,10 @@ def main():
             objects = load_objects(imports)
             programs = entry_programs(source, lines, imports, objects)
             interleaved = interleaved_programs(programs, objects)
+            delayed = third_order_programs(programs, interleaved, objects)
             if args.make_deps:
                 args.output.write_text(
-                    make_dependencies(objects, programs, interleaved), encoding="utf-8"
+                    make_dependencies(objects, programs, interleaved, delayed), encoding="utf-8"
                 )
             else:
                 files = {
@@ -76,6 +78,10 @@ def main():
                     **{
                         f"entries2/{name}.hs": translate_main(source, plan.base, plan)
                         for name, plan in interleaved.items()
+                    },
+                    **{
+                        f"entries3/{name}.hs": translate_main(source, plan.insertion.base, plan.insertion, plan)
+                        for name, plan in delayed.items()
                     },
                 }
                 output_dir = args.output or source.parent / "build" / "main"

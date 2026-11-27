@@ -78,6 +78,23 @@ original argument and active flow identity. Each flow uses its own CV and both
 chains enforce CV checks. Second-order programs report a violation and exit
 with status 1. The block's `expect_result` applies to its first-order programs.
 
+## Third-order derivation
+
+Set `derivation_order: 3` to generate all three orders. Third-order sources
+appear in `build/main/entries3/`, and `make run` runs them after second order.
+
+For each second-order insertion, the race stages before the last stage still
+run together at the original insertion point. The last stage can run after
+any later base stage, including after the base chain finishes normally. Each
+placement produces a separate program. Its name includes `__delay_` and uses
+`__at_end` when the delayed stage runs after normal base completion.
+
+Both chains resume with their own arguments, active flow identity, and
+recursion counts. Every stage reads the latest shared `Gv` and enforces CV
+checks. The planner uses the declared stage graph to enumerate candidate
+paths. A program reports `[ SKIP ]` if its branch choices miss a planned
+boundary or if the delayed stage has a successor at runtime.
+
 ## Object specification
 
 ```text

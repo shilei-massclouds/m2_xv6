@@ -35,3 +35,15 @@ finish(value: Int) -> ():
         ()
     ensures:
         self.visits == 2
+    nexthop: done(43)
+
+done(value: Int) -> ():
+    requires:
+        CV == (0, 0, 0, 0)
+        value == 43
+        self.visits == 2
+    actions:
+        self.visits = 3
+        ()
+    ensures:
+        self.visits == 3

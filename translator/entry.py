@@ -291,9 +291,9 @@ def entry_programs(source, lines, imports, objects):
         derivation_order = 1
         if tail and tail[0].text.startswith("derivation_order:"):
             order = tail.pop(0)
-            value = re.fullmatch(r"derivation_order:\s*([12])", order.text)
+            value = re.fullmatch(r"derivation_order:\s*([123])", order.text)
             if order.indent != indentation or not value:
-                raise ValueError(f"{source}:{order.number}: expected derivation_order: 1 or 2")
+                raise ValueError(f"{source}:{order.number}: expected derivation_order: 1, 2, or 3")
             derivation_order = int(value[1])
 
         expected = ""
@@ -327,7 +327,7 @@ def entry_programs(source, lines, imports, objects):
     return programs
 
 
-def translate_main(source, program, insertion=None):
+def translate_main(source, program, insertion=None, delayed=None):
     segments = program.segments
     uses_flow = bool(insertion) or len(segments) > 1 or segments[0].call.has_nexthop
     plans = (program, insertion.race) if insertion else (program,)
@@ -349,9 +349,11 @@ def translate_main(source, program, insertion=None):
             args = [handlers, *args]
         return " ".join([name, *args])
 
+    def stage_label(name):
+        return haskell_string(f"proc.{name.rsplit('.', 1)[-1]}" if ".curr_proc." in name else name)
+
     def label(call):
-        name = call.label if not call.current_proc_cpu else f"proc.{call.label.rsplit('.', 1)[-1]}"
-        return haskell_string(name)
+        return stage_label(call.label)
 
     def next_step(steps, index, namespace, proc_selected):
         args = [f"{namespace}step{index + 1}"]
@@ -464,20 +466,28 @@ def translate_main(source, program, insertion=None):
                 action = load_template("current-proc", fragment=True).substitute(
                     cpu=call.current_proc_cpu, action=action.replace("\n", "\n                    "),
                     label=haskell_string(call.label),
+                    step=f"pure $ Just $ FlowStep {label(call)} $ " if delayed else "",
                 )
             parameters = (" procRef" if before_select else "") + (" incoming" if takes_value else "")
+            step = "FlowChoice" if delayed and segment.select_proc else f"FlowStep {label(call)}"
             definitions.append(
-                f"{namespace}step{index}{parameters} = FlowStep {label(call)} $\n" + indent(action, "    ")
+                f"{namespace}step{index}{parameters} = {step} $\n" + indent(action, "    ")
             )
 
     if insertion:
         render_steps(segments, stop=insertion.segment)
         render_steps(segments, "base", insertion.segment + 1)
         render_steps(insertion.race.segments, "race", insertion.segment + 1)
-        after = insertion.after
-        if ".curr_proc." in after:
-            after = f"proc.{after.rsplit('.', 1)[-1]}"
-        entry = f"(runInterleaved {program.recursion_limit} {haskell_string(after)} {insertion.visit} step0)"
+        run = "runInterleaved"
+        splice = f"{program.recursion_limit} {stage_label(insertion.after)} {insertion.visit}"
+        if delayed:
+            run = "runThirdOrder"
+            point = "Nothing"
+            if delayed.after is not None:
+                name, visit = delayed.after
+                point = f"(Just ({stage_label(name)}, {visit}))"
+            splice += f" {delayed.prefix_length} {stage_label(delayed.stage)} {point}"
+        entry = f"({run} {splice} step0)"
         where = "\n  where\n" + indent("\n\n".join(definitions), "    ")
     elif uses_flow:
         render_steps(segments)
@@ -499,7 +509,7 @@ def translate_main(source, program, insertion=None):
     uses_enums = any(segment.call.uses_enums for segment in segments)
     hook_imports = []
     if uses_flow:
-        hook_imports.extend(("FlowStep(..)", "runInterleaved" if insertion else "runFlow"))
+        hook_imports.extend(("FlowStep(..)", run if insertion else "runFlow"))
     if selects_flow:
         hook_imports.append("selectFlow")
     result_check = "" if insertion else program.result_check

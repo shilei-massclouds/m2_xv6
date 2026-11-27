@@ -1,4 +1,4 @@
-module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow, runInterleaved) where
+module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow, runInterleaved, runThirdOrder) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
@@ -44,6 +44,7 @@ selectFlow = modify' . activateFlow
 data FlowStep
     = FlowStep String (StateT Gv IO (Maybe FlowStep))
     | FlowFork (Maybe FlowStep) (Maybe FlowStep)
+    | FlowChoice (StateT Gv IO (Maybe FlowStep))
 
 type Visits = Map.Map String Integer
 
@@ -63,39 +64,119 @@ runFrom _ _ Nothing = pure ()
 runFrom limit visits (Just (FlowStep name action)) = do
     (updated, next) <- advance limit visits name action
     runFrom limit updated next
+runFrom limit visits (Just (FlowChoice choose)) = choose >>= runFrom limit visits
 runFrom _ _ (Just (FlowFork _ _)) = error "unexpected fork in flow"
 
 runFlow :: Integer -> FlowStep -> StateT Gv IO ()
 runFlow limit = runFrom limit Map.empty . Just
 
 runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT Gv IO ()
-runInterleaved limit insertionPoint occurrence = prefix Map.empty "" . Just
+runInterleaved limit insertionPoint occurrence = runSplice limit insertionPoint occurrence insertRace
   where
-    prefix _ _ Nothing = skipped "common prefix ended before the fork"
+    insertRace raceVisits (raceOrigin, raceStep) baseVisits name base = do
+        case raceStep of
+            Nothing -> skipped insertionPoint "race chain has no continuation"
+            Just _ -> do
+                baseFlow <- gets activeFlow
+                reportRace name
+                selectFlow raceOrigin
+                runFrom limit raceVisits raceStep
+                selectFlow baseFlow
+                reportResume name
+        runFrom limit baseVisits base
+
+runSplice :: Integer -> String -> Integer
+          -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT Gv IO ())
+          -> FlowStep -> StateT Gv IO ()
+runSplice limit insertionPoint occurrence insertRace = prefix Map.empty "" . Just
+  where
+    prefix _ _ Nothing = skipped insertionPoint "common prefix ended before the fork"
     prefix visits _ (Just (FlowStep name action)) = do
         (updated, next) <- advance limit visits name action
         prefix updated name next
+    prefix visits name (Just (FlowChoice choose)) = choose >>= prefix visits name
     prefix visits name (Just (FlowFork base race)) = do
         raceOrigin <- gets activeFlow
         runBase visits visits (raceOrigin, race) name occurrence base
 
-    runBase _ _ _ _ _ Nothing = skipped "base chain ended before insertion"
-    runBase raceVisits baseVisits race@(raceOrigin, raceStep) name remaining base@(Just (FlowStep nextName action))
-        | name == insertionPoint && remaining == 1 = do
-            case raceStep of
-                Nothing -> skipped "race chain has no continuation"
-                Just _ -> do
-                    baseFlow <- gets activeFlow
-                    liftIO $ putStrLn ("[ RACE ] after " ++ name)
-                    selectFlow raceOrigin
-                    runFrom limit raceVisits raceStep
-                    selectFlow baseFlow
-                    liftIO $ putStrLn ("[ RESUME ] after " ++ name)
-            runFrom limit baseVisits base
-        | otherwise = do
-            (updated, next) <- advance limit baseVisits nextName action
-            let remaining' = if name == insertionPoint then remaining - 1 else remaining
-            runBase raceVisits updated race nextName remaining' next
+    runBase _ _ _ _ _ Nothing = skipped insertionPoint "base chain ended before insertion"
+    runBase raceVisits baseVisits race name remaining base
+        | name == insertionPoint && remaining == 1 = insertRace raceVisits race baseVisits name base
+    runBase raceVisits baseVisits race name remaining (Just (FlowChoice choose)) =
+        choose >>= runBase raceVisits baseVisits race name remaining
+    runBase raceVisits baseVisits race name remaining (Just (FlowStep nextName action)) = do
+        (updated, next) <- advance limit baseVisits nextName action
+        let remaining' = if name == insertionPoint then remaining - 1 else remaining
+        runBase raceVisits updated race nextName remaining' next
     runBase _ _ _ _ _ (Just (FlowFork _ _)) = error "unexpected fork in base chain"
 
-    skipped reason = liftIO $ putStrLn ("[ SKIP ] " ++ insertionPoint ++ ": " ++ reason)
+resolveStep :: Maybe FlowStep -> StateT Gv IO (Maybe FlowStep)
+resolveStep (Just (FlowChoice choose)) = choose >>= resolveStep
+resolveStep step = pure step
+
+runThirdOrder :: Integer -> String -> Integer -> Integer -> String -> Maybe (String, Integer)
+              -> FlowStep -> StateT Gv IO ()
+runThirdOrder limit insertionPoint occurrence prefixLength tailName laterPoint =
+    runSplice limit insertionPoint occurrence splitRace
+  where
+    splitRace raceVisits (raceOrigin, race) baseVisits name base = do
+        baseFlow <- gets activeFlow
+        reportRace name
+        selectFlow raceOrigin
+        (visits, pending) <- runPrefix prefixLength raceVisits race
+        case pending of
+            Just (FlowStep nextName tailAction) | nextName == tailName -> do
+                tailFlow <- gets activeFlow
+                selectFlow baseFlow
+                reportResume name
+                let remaining = maybe 0 snd laterPoint
+                findLater (tailFlow, visits, tailAction) baseVisits Nothing remaining base
+            _ -> skipped tailName "race chain did not reach the planned final stage"
+
+    runPrefix count visits step = do
+        next <- resolveStep step
+        case next of
+            Just (FlowStep name action) | count > 0 -> do
+                (updated, rest) <- advance limit visits name action
+                runPrefix (count - 1) updated rest
+            _ -> pure (visits, next)
+
+    findLater tailStep visits previous remaining base = do
+        next <- resolveStep base
+        case (next, laterPoint, previous) of
+            (Nothing, Nothing, Just name) -> runTail tailStep visits name Nothing
+            (Nothing, _, _) -> skipped tailName "base chain ended before the delayed insertion"
+            (Just _, Just (target, _), Just name) | name == target && remaining == 0 ->
+                runTail tailStep visits name base
+            (Just (FlowStep name action), _, _) -> do
+                (updated, rest) <- advance limit visits name action
+                let remaining' = case laterPoint of
+                        Just (target, _) | name == target -> remaining - 1
+                        _ -> remaining
+                findLater tailStep updated (Just name) remaining' rest
+            _ -> error "unexpected fork in base chain"
+
+    runTail (tailFlow, tailVisits, tailAction) baseVisits name base = do
+        baseFlow <- gets activeFlow
+        reportRace name
+        selectFlow tailFlow
+        (_, rest) <- advance limit tailVisits tailName tailAction
+        next <- resolveStep rest
+        case next of
+            Nothing -> do
+                selectFlow baseFlow
+                case base of
+                    Nothing -> pure ()
+                    Just _ -> do
+                        reportResume name
+                        runFrom limit baseVisits base
+            Just _ -> skipped tailName "delayed race stage has a successor"
+
+reportRace :: String -> StateT Gv IO ()
+reportRace name = liftIO $ putStrLn ("[ RACE ] after " ++ name)
+
+reportResume :: String -> StateT Gv IO ()
+reportResume name = liftIO $ putStrLn ("[ RESUME ] after " ++ name)
+
+skipped :: String -> String -> StateT Gv IO ()
+skipped point reason = liftIO $ putStrLn ("[ SKIP ] " ++ point ++ ": " ++ reason)

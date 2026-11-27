@@ -2,7 +2,7 @@ do
     current <- gets (Gv.${cpu}_curr_proc . Gv.$cpu)
     case current of
         Nothing -> pure Nothing
-        Just procRef -> do
+        Just procRef -> ${step}do
             slot <- ProcAllocator.proc_allocator_get procRef
             case slot of
                 Nothing -> error ($label ++ ": empty process slot " ++ show procRef)
