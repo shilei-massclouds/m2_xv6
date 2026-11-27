@@ -65,7 +65,8 @@ Each second-order program pairs two paths from the same entry block. It runs
 the common prefix once, then inserts the race chain's suffix at a boundary in
 the base chain. Each pair is tried in both directions. A boundary follows the
 completed operation, including its `ensures` and `exit`, and precedes the next
-`nexthop` or `flows` operation. The final boundary of a chain has no insertion.
+`nexthop` or `flows` operation. The reverse pairing already covers the
+execution order that would result from inserting at the final boundary.
 The generated program name identifies the base chain, the race chain, and
 the boundary. The planner enumerates candidate boundaries from the declared
 flow edges. A program prints `[ SKIP ]` if its actual path cannot reach the
@@ -78,16 +79,21 @@ original argument and active flow identity. Each flow uses its own CV and both
 chains enforce CV checks. Second-order programs report a violation and exit
 with status 1. The block's `expect_result` applies to its first-order programs.
 
-## Third-order derivation
+## Third- and higher-order derivation
 
-Set `derivation_order: 3` to generate all three orders. Third-order sources
-appear in `build/main/entries3/`, and `make run` runs them after second order.
+Set `derivation_order: 5` to generate up through fifth order. The option accepts
+a positive integer and defaults to `1`. Sources for order `N` appear in
+`build/main/entriesN/`. `make run` executes the programs in ascending order.
 
-For each second-order insertion, the race stages before the last stage still
-run together at the original insertion point. The last stage can run after
-any later base stage, including after the base chain finishes normally. Each
-placement produces a separate program. Its name includes `__delay_` and uses
-`__at_end` when the delayed stage runs after normal base completion.
+For each second-order insertion, order `N` delays the last `N - 2` race stages.
+At least one race stage must stay at the original insertion point. The delayed
+stages can run at any later base boundary, including after normal base
+completion. They keep their original order and can share a boundary. For
+example, if the race starts with `A B C D`, fourth order can leave `A B` at
+the original boundary and put `C` and `D` at different boundaries or run them
+together at a single later boundary. Each placement produces a separate
+program. Its name includes `__delay_` and uses `__at_end` for a placement
+after normal base completion.
 
 Both chains resume with their own arguments, active flow identity, and
 recursion counts. Every stage reads the latest shared `Gv` and enforces CV

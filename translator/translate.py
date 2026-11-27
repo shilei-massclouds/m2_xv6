@@ -12,22 +12,22 @@ if not __package__:
 
 from .entry import entry_programs, translate_main
 from .haskell import translate, translate_global
-from .interleave import interleaved_programs, third_order_programs
+from .interleave import higher_order_programs, interleaved_programs
 from .spec import load_objects, parse_spec, read_spec
 
 
-def make_dependencies(objects, programs, interleaved, delayed):
+def make_dependencies(objects, orders):
     dependencies = {spec.source for spec in objects.values()}
     dependencies.update(spec.parent for spec in objects.values() if spec.parent is not None)
     sources = " ".join(sorted(relpath(path) for path in dependencies))
     modules = " ".join(f"{name}.hs" for name in objects)
     # Empty rules let Make refresh the import list when a dependency is removed.
     removed_sources = f"\n{sources}:\n" if sources else ""
+    order_numbers = " ".join(str(order) for order in orders)
+    targets = "".join(f"PROGRAMS{order} := {' '.join(plans)}\n" for order, plans in orders.items())
     return (
         f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n"
-        f"PROGRAMS1 := {' '.join(programs)}\n"
-        f"PROGRAMS2 := {' '.join(interleaved)}\n"
-        f"PROGRAMS3 := {' '.join(delayed)}\n{removed_sources}"
+        f"PROGRAM_ORDERS := {order_numbers}\n{targets}{removed_sources}"
     )
 
 
@@ -59,10 +59,12 @@ def main():
             objects = load_objects(imports)
             programs = entry_programs(source, lines, imports, objects)
             interleaved = interleaved_programs(programs, objects)
-            delayed = third_order_programs(programs, interleaved, objects)
+            higher = higher_order_programs(programs, interleaved, objects)
+            orders = {1: programs, 2: interleaved, **higher}
+            orders = {order: orders[order] for order in sorted(orders) if orders[order]}
             if args.make_deps:
                 args.output.write_text(
-                    make_dependencies(objects, programs, interleaved, delayed), encoding="utf-8"
+                    make_dependencies(objects, orders), encoding="utf-8"
                 )
             else:
                 files = {
@@ -80,8 +82,8 @@ def main():
                         for name, plan in interleaved.items()
                     },
                     **{
-                        f"entries3/{name}.hs": translate_main(source, plan.insertion.base, plan.insertion, plan)
-                        for name, plan in delayed.items()
+                        f"entries{order}/{name}.hs": translate_main(source, plan.insertion.base, plan.insertion, plan)
+                        for order, plans in higher.items() for name, plan in plans.items()
                     },
                 }
                 output_dir = args.output or source.parent / "build" / "main"

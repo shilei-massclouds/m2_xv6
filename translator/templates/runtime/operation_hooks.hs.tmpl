@@ -1,4 +1,4 @@
-module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow, runInterleaved, runThirdOrder) where
+module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow, runInterleaved, runScheduled) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
@@ -114,24 +114,39 @@ resolveStep :: Maybe FlowStep -> StateT Gv IO (Maybe FlowStep)
 resolveStep (Just (FlowChoice choose)) = choose >>= resolveStep
 resolveStep step = pure step
 
-runThirdOrder :: Integer -> String -> Integer -> Integer -> String -> Maybe (String, Integer)
-              -> FlowStep -> StateT Gv IO ()
-runThirdOrder limit insertionPoint occurrence prefixLength tailName laterPoint =
-    runSplice limit insertionPoint occurrence splitRace
+type RaceBatch = (Maybe (String, Integer), Integer)
+
+runScheduled :: Integer -> String -> Integer -> Integer -> String -> [RaceBatch]
+             -> FlowStep -> StateT Gv IO ()
+runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
+    runSplice limit insertionPoint occurrence (runBatch prefixLength schedule Map.empty)
   where
-    splitRace raceVisits (raceOrigin, race) baseVisits name base = do
+    runBatch count remaining offsets raceVisits (raceFlow, race) baseVisits name base = do
         baseFlow <- gets activeFlow
         reportRace name
-        selectFlow raceOrigin
-        (visits, pending) <- runPrefix prefixLength raceVisits race
-        case pending of
-            Just (FlowStep nextName tailAction) | nextName == tailName -> do
-                tailFlow <- gets activeFlow
+        selectFlow raceFlow
+        let steps = if null remaining then count - 1 else count
+        (visits, pending) <- runPrefix steps raceVisits race
+        case (pending, remaining) of
+            (Just (FlowStep nextName action), []) | nextName == finalName -> do
+                (_, rest) <- advance limit visits nextName action
+                next <- resolveStep rest
+                case next of
+                    Nothing -> do
+                        selectFlow baseFlow
+                        case base of
+                            Nothing -> pure ()
+                            Just _ -> reportResume name >> runFrom limit baseVisits base
+                    Just _ -> skipped finalName "delayed race stage has a successor"
+            (Just (FlowStep nextName _), batch : following) | matchesNext nextName remaining -> do
+                suspendedFlow <- gets activeFlow
                 selectFlow baseFlow
                 reportResume name
-                let remaining = maybe 0 snd laterPoint
-                findLater (tailFlow, visits, tailAction) baseVisits Nothing remaining base
-            _ -> skipped tailName "race chain did not reach the planned final stage"
+                findLater visits (suspendedFlow, pending) baseVisits offsets Nothing base batch following
+            _ -> skipped finalName "race chain did not reach the planned final stage"
+
+    matchesNext name [(_, 1)] = name == finalName
+    matchesNext _ _ = True
 
     runPrefix count visits step = do
         next <- resolveStep step
@@ -141,36 +156,21 @@ runThirdOrder limit insertionPoint occurrence prefixLength tailName laterPoint =
                 runPrefix (count - 1) updated rest
             _ -> pure (visits, next)
 
-    findLater tailStep visits previous remaining base = do
+    -- Boundary visit counts are relative to the original insertion, not the last batch.
+    findLater raceVisits race baseVisits offsets previous base batch@(point, count) remaining = do
         next <- resolveStep base
-        case (next, laterPoint, previous) of
-            (Nothing, Nothing, Just name) -> runTail tailStep visits name Nothing
-            (Nothing, _, _) -> skipped tailName "base chain ended before the delayed insertion"
-            (Just _, Just (target, _), Just name) | name == target && remaining == 0 ->
-                runTail tailStep visits name base
+        case (next, point, previous) of
+            (Nothing, Nothing, Just name) ->
+                runBatch count remaining offsets raceVisits race baseVisits name Nothing
+            (Nothing, _, _) -> skipped finalName "base chain ended before the delayed insertion"
+            (Just _, Just (target, visit), Just name)
+                | name == target && Map.lookup name offsets == Just visit ->
+                    runBatch count remaining offsets raceVisits race baseVisits name base
             (Just (FlowStep name action), _, _) -> do
-                (updated, rest) <- advance limit visits name action
-                let remaining' = case laterPoint of
-                        Just (target, _) | name == target -> remaining - 1
-                        _ -> remaining
-                findLater tailStep updated (Just name) remaining' rest
+                (updated, rest) <- advance limit baseVisits name action
+                let offsets' = Map.insertWith (+) name 1 offsets
+                findLater raceVisits race updated offsets' (Just name) rest batch remaining
             _ -> error "unexpected fork in base chain"
-
-    runTail (tailFlow, tailVisits, tailAction) baseVisits name base = do
-        baseFlow <- gets activeFlow
-        reportRace name
-        selectFlow tailFlow
-        (_, rest) <- advance limit tailVisits tailName tailAction
-        next <- resolveStep rest
-        case next of
-            Nothing -> do
-                selectFlow baseFlow
-                case base of
-                    Nothing -> pure ()
-                    Just _ -> do
-                        reportResume name
-                        runFrom limit baseVisits base
-            Just _ -> skipped tailName "delayed race stage has a successor"
 
 reportRace :: String -> StateT Gv IO ()
 reportRace name = liftIO $ putStrLn ("[ RACE ] after " ++ name)

@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from itertools import groupby
 from json import loads
 from textwrap import indent
 
@@ -291,9 +292,9 @@ def entry_programs(source, lines, imports, objects):
         derivation_order = 1
         if tail and tail[0].text.startswith("derivation_order:"):
             order = tail.pop(0)
-            value = re.fullmatch(r"derivation_order:\s*([123])", order.text)
+            value = re.fullmatch(r"derivation_order:\s*([1-9][0-9]*)", order.text)
             if order.indent != indentation or not value:
-                raise ValueError(f"{source}:{order.number}: expected derivation_order: 1, 2, or 3")
+                raise ValueError(f"{source}:{order.number}: expected derivation_order: positive integer")
             derivation_order = int(value[1])
 
         expected = ""
@@ -481,12 +482,15 @@ def translate_main(source, program, insertion=None, delayed=None):
         run = "runInterleaved"
         splice = f"{program.recursion_limit} {stage_label(insertion.after)} {insertion.visit}"
         if delayed:
-            run = "runThirdOrder"
-            point = "Nothing"
-            if delayed.after is not None:
-                name, visit = delayed.after
-                point = f"(Just ({stage_label(name)}, {visit}))"
-            splice += f" {delayed.prefix_length} {stage_label(delayed.stage)} {point}"
+            run = "runScheduled"
+            batches = []
+            for point, stages in groupby(delayed.points):
+                boundary = "Nothing"
+                if point is not None:
+                    name, visit = point
+                    boundary = f"Just ({stage_label(name)}, {visit})"
+                batches.append(f"({boundary}, {sum(1 for _ in stages)})")
+            splice += f" {delayed.prefix_length} {stage_label(delayed.final_stage)} [{', '.join(batches)}]"
         entry = f"({run} {splice} step0)"
         where = "\n  where\n" + indent("\n\n".join(definitions), "    ")
     elif uses_flow:

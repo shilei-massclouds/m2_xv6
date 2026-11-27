@@ -3,7 +3,7 @@ import worker.spec
 
 share_state_and_keep_arguments:
     entry: transfer.prepare()
-    derivation_order: 3
+    derivation_order: 5
     flows:
         worker.start: transfer.start
     expect_result: Ok

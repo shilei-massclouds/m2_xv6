@@ -9,6 +9,7 @@ initial_cv:
 props:
     received: Int = 0
     finished_at: Int = 0
+    resumed_at: Int = 0
 
 start(value: Int) -> Int:
     requires:
@@ -37,3 +38,32 @@ finish(value: Int) -> ():
     ensures:
         CV == (1, -1, 1, 1)
         self.finished_at == transfer.visits
+    nexthop: resume(34)
+
+resume(value: Int) -> ():
+    visibility: TASKPRIVATE_CV
+    requires:
+        CV == (1, -1, 1, 1)
+        value == 34
+        self.finished_at >= 1
+        let visited = transfer.visits
+        visited >= self.finished_at
+    actions:
+        LocalIrq.disable()
+        self.resumed_at = visited
+        ()
+    ensures:
+        CV == (0, -1, 1, 1)
+        self.resumed_at == transfer.visits
+    nexthop: done(45)
+
+done(value: Int) -> ():
+    requires:
+        CV == (0, -1, 1, 1)
+        value == 45
+        self.resumed_at >= self.finished_at
+        transfer.visits >= self.resumed_at
+    actions:
+        ()
+    ensures:
+        CV == (0, -1, 1, 1)

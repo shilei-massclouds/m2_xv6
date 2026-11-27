@@ -1,7 +1,8 @@
 """Find insertion points between operations of two first-order plans."""
 
 from dataclasses import dataclass
-from itertools import permutations
+from hashlib import sha256
+from itertools import combinations_with_replacement, permutations
 
 from .entry import EntryCall, EntryProgram
 
@@ -18,11 +19,11 @@ class Insertion:
 
 
 @dataclass(frozen=True)
-class DelayedStage:
+class DelayedRace:
     insertion: Insertion
     prefix_length: int
-    stage: str
-    after: tuple[str, int] | None
+    final_stage: str
+    points: tuple[tuple[str, int] | None, ...]
 
 
 def branches(label, objects):
@@ -70,14 +71,14 @@ def next_stages(program, index, label, objects):
     )
 
 
-def walk_stages(program, starts, objects, visits=None):
+def walk_stages(program, starts, objects, visits=None, *, track_path=False):
     # Counts are relative to the fork and include distinct visits on bounded loops.
     # Walk only explicit flow edges. Actions inside a method run to completion.
-    pending = [(index, label, visits or {}) for index, label in reversed(starts)]
+    pending = [(index, label, visits or {}, ()) for index, label in reversed(starts)]
     visited = set()
     while pending:
-        index, label, visits = pending.pop()
-        state = (index, label, frozenset(visits.items()))
+        index, label, visits, path = pending.pop()
+        state = (index, label, frozenset(visits.items()), path)
         if state in visited:
             continue
         visited.add(state)
@@ -87,13 +88,15 @@ def walk_stages(program, starts, objects, visits=None):
             continue
         following, can_finish = next_stages(program, index, label, objects)
         updated = {**visits, after: visit}
-        yield label, updated, following, can_finish
-        pending.extend((i, name, updated) for i, name in reversed(following))
+        yield label, updated, following, can_finish, path
+        if track_path:
+            path += ((label, visit),)
+        pending.extend((i, name, updated, path) for i, name in reversed(following))
 
 
 def insertion_points(program, segment_index, fork, objects):
     yielded = set()
-    for label, visits, following, _ in walk_stages(program, [(segment_index, fork)], objects):
+    for label, visits, following, _, _ in walk_stages(program, [(segment_index, fork)], objects):
         if not following:
             continue
         point = (label, visits[operation_label(label)])
@@ -162,49 +165,70 @@ def interleaved_programs(programs, objects):
     return interleaved
 
 
-def later_points(insertion, objects):
+def later_schedules(insertion, objects, delay_counts):
     start = [(insertion.segment, insertion.fork.label)]
     origin_label = operation_label(insertion.after)
-    points = {}
-    for label, origin, following, _ in walk_stages(insertion.base, start, objects):
+    schedules = {count: {} for count in delay_counts}
+    for label, origin, following, _, _ in walk_stages(insertion.base, start, objects):
         if label != insertion.after or origin[origin_label] != insertion.visit:
             continue
-        for reached, visits, next_steps, can_finish in walk_stages(insertion.base, following, objects, origin):
-            runtime_label = operation_label(reached)
+        for reached, visits, next_steps, can_finish, path in walk_stages(
+            insertion.base, following, objects, origin, track_path=True,
+        ):
+            earlier = tuple((name, visit - origin.get(operation_label(name), 0)) for name, visit in path)
+            last_points = []
             if next_steps:
-                points[reached, visits[runtime_label] - origin.get(runtime_label, 0)] = None
+                runtime_label = operation_label(reached)
+                last_points.append((reached, visits[runtime_label] - origin.get(runtime_label, 0)))
             if can_finish:
-                points[None] = None
-    return points
+                last_points.append(None)
+            for point in last_points:
+                # Fix the final slot. Earlier stages may also use that slot.
+                for count, placements in schedules.items():
+                    for prefix in combinations_with_replacement((*earlier, point), count - 1):
+                        placements[(*prefix, point)] = None
+    return schedules
 
 
-def third_order_programs(programs, interleaved, objects):
-    delayed = {}
+def point_name(point):
+    if point is None:
+        return "at_end"
+    label, visit = point
+    name = f"after_{label.replace('.', '_')}"
+    return f"{name}_{visit}" if visit > 1 else name
+
+
+def higher_order_programs(programs, interleaved, objects):
+    orders = {}
+    used_names = set(programs) | set(interleaved)
     for name, insertion in interleaved.items():
-        if insertion.base.derivation_order < 3:
-            continue
-        points = later_points(insertion, objects)
-        if not points:
+        max_delays = insertion.base.derivation_order - 2
+        if max_delays < 1:
             continue
         starts, _ = next_stages(insertion.race, insertion.segment, insertion.fork.label, objects)
         tails = dict.fromkeys(
-            (sum(visits.values()) - 1, operation_label(label))
-            for label, visits, _, can_finish in walk_stages(insertion.race, starts, objects)
+            (sum(visits.values()), operation_label(label))
+            for label, visits, _, can_finish, _ in walk_stages(insertion.race, starts, objects)
             if can_finish and sum(visits.values()) > 1
         )
-        for prefix_length, stage in tails:
-            for point in points:
-                suffix = "at_end"
-                if point is not None:
-                    label, visit = point
-                    suffix = f"after_{label.replace('.', '_')}"
-                    if visit > 1:
-                        suffix += f"_{visit}"
-                stem = f"{name}__delay_{stage.replace('.', '_')}_{prefix_length + 1}__{suffix}"
-                candidate = stem
-                number = 2
-                while candidate in programs or candidate in interleaved or candidate in delayed:
-                    candidate = f"{stem}_{number}"
-                    number += 1
-                delayed[candidate] = DelayedStage(insertion, prefix_length, stage, point)
-    return delayed
+        if not tails:
+            continue
+        max_delays = min(max_delays, max(length - 1 for length, _ in tails))
+        schedules = later_schedules(insertion, objects, range(1, max_delays + 1))
+        for length, stage in tails:
+            for count in range(1, min(max_delays, length - 1) + 1):
+                for points in schedules[count]:
+                    suffix = "__".join(map(point_name, points))
+                    stem = f"{name}__delay_{stage.replace('.', '_')}_{length}__{suffix}"
+                    if len(stem) > 200:
+                        stem = f"{stem[:180]}__{sha256(stem.encode()).hexdigest()[:16]}"
+                    candidate = stem
+                    number = 2
+                    while candidate in used_names:
+                        candidate = f"{stem}_{number}"
+                        number += 1
+                    used_names.add(candidate)
+                    orders.setdefault(count + 2, {})[candidate] = DelayedRace(
+                        insertion, length - count, stage, points,
+                    )
+    return orders
