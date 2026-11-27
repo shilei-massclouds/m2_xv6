@@ -1,4 +1,4 @@
-module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow) where
+module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow, runInterleaved) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
@@ -41,17 +41,61 @@ runOperation name target visibility guards protectedBy action = do
 selectFlow :: FlowId -> StateT Gv IO ()
 selectFlow = modify' . activateFlow
 
-data FlowStep = FlowStep String (StateT Gv IO (Maybe FlowStep))
+data FlowStep
+    = FlowStep String (StateT Gv IO (Maybe FlowStep))
+    | FlowFork (Maybe FlowStep) (Maybe FlowStep)
+
+type Visits = Map.Map String Integer
+
+advance :: Integer -> Visits -> String -> StateT Gv IO (Maybe FlowStep)
+        -> StateT Gv IO (Visits, Maybe FlowStep)
+advance limit visits name action
+    | count >= limit =
+        error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
+    | otherwise = do
+        next <- action
+        pure (Map.insert name (count + 1) visits, next)
+  where
+    count = Map.findWithDefault 0 name visits
+
+runFrom :: Integer -> Visits -> Maybe FlowStep -> StateT Gv IO ()
+runFrom _ _ Nothing = pure ()
+runFrom limit visits (Just (FlowStep name action)) = do
+    (updated, next) <- advance limit visits name action
+    runFrom limit updated next
+runFrom _ _ (Just (FlowFork _ _)) = error "unexpected fork in flow"
 
 runFlow :: Integer -> FlowStep -> StateT Gv IO ()
-runFlow limit = go Map.empty . Just
+runFlow limit = runFrom limit Map.empty . Just
+
+runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT Gv IO ()
+runInterleaved limit insertionPoint occurrence = prefix Map.empty "" . Just
   where
-    go _ Nothing = pure ()
-    go visits (Just (FlowStep name action))
-        | count >= limit =
-            error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
+    prefix _ _ Nothing = skipped "common prefix ended before the fork"
+    prefix visits _ (Just (FlowStep name action)) = do
+        (updated, next) <- advance limit visits name action
+        prefix updated name next
+    prefix visits name (Just (FlowFork base race)) = do
+        raceOrigin <- gets activeFlow
+        runBase visits visits (raceOrigin, race) name occurrence base
+
+    runBase _ _ _ _ _ Nothing = skipped "base chain ended before insertion"
+    runBase raceVisits baseVisits race@(raceOrigin, raceStep) name remaining base@(Just (FlowStep nextName action))
+        | name == insertionPoint && remaining == 1 = do
+            case raceStep of
+                Nothing -> skipped "race chain has no continuation"
+                Just _ -> do
+                    baseFlow <- gets activeFlow
+                    liftIO $ putStrLn ("[ RACE ] after " ++ name)
+                    selectFlow raceOrigin
+                    runFrom limit raceVisits raceStep
+                    selectFlow baseFlow
+                    liftIO $ putStrLn ("[ RESUME ] after " ++ name)
+            runFrom limit baseVisits base
         | otherwise = do
-            next <- action
-            go (Map.insert name (count + 1) visits) next
-      where
-        count = Map.findWithDefault 0 name visits
+            (updated, next) <- advance limit baseVisits nextName action
+            let remaining' = if name == insertionPoint then remaining - 1 else remaining
+            runBase raceVisits updated race nextName remaining' next
+    runBase _ _ _ _ _ (Just (FlowFork _ _)) = error "unexpected fork in base chain"
+
+    skipped reason = liftIO $ putStrLn ("[ SKIP ] " ++ insertionPoint ++ ": " ++ reason)

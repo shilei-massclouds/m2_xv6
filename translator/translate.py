@@ -12,17 +12,19 @@ if not __package__:
 
 from .entry import entry_programs, translate_main
 from .haskell import translate, translate_global
+from .interleave import interleaved_programs
 from .spec import load_objects, parse_spec, read_spec
 
 
-def make_dependencies(objects, programs):
+def make_dependencies(objects, programs, interleaved):
     sources = " ".join(relpath(spec.source) for spec in objects.values())
     modules = " ".join(f"{name}.hs" for name in objects)
     # Empty rules let Make refresh the import list when a dependency is removed.
     removed_sources = f"\n{sources}:\n" if sources else ""
     return (
         f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n"
-        f"PROGRAMS := {' '.join(programs)}\n{removed_sources}"
+        f"PROGRAMS1 := {' '.join(programs)}\n"
+        f"PROGRAMS2 := {' '.join(interleaved)}\n{removed_sources}"
     )
 
 
@@ -53,9 +55,10 @@ def main():
             imports, lines = read_spec(source)
             objects = load_objects(imports)
             programs = entry_programs(source, lines, imports, objects)
+            interleaved = interleaved_programs(programs, objects)
             if args.make_deps:
                 args.output.write_text(
-                    make_dependencies(objects, programs), encoding="utf-8"
+                    make_dependencies(objects, programs, interleaved), encoding="utf-8"
                 )
             else:
                 files = {
@@ -65,8 +68,12 @@ def main():
                         for name, spec in objects.items()
                     },
                     **{
-                        f"entries/{name}.hs": translate_main(source, program)
+                        f"entries1/{name}.hs": translate_main(source, program)
                         for name, program in programs.items()
+                    },
+                    **{
+                        f"entries2/{name}.hs": translate_main(source, plan.base, plan)
+                        for name, plan in interleaved.items()
                     },
                 }
                 output_dir = args.output or source.parent / "build" / "main"

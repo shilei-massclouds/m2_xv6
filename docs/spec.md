@@ -54,6 +54,30 @@ expected and actual results to standard error and exits with status 1.
 without `expect_result` reports a CV violation to standard error and exits with
 status 1.
 
+## Second-order derivation
+
+Entry source files are written to `build/main/entries1/`. An entry block can
+add `derivation_order: 2` after `entry:` and any `recursion_limit:` to also
+generate interleaved programs in `build/main/entries2/`. `make run` runs the
+first-order programs followed by the second-order programs.
+
+Each second-order program pairs two paths from the same entry block. It runs
+the common prefix once, then inserts the race chain's suffix at a boundary in
+the base chain. Each pair is tried in both directions. A boundary follows the
+completed operation, including its `ensures` and `exit`, and precedes the next
+`nexthop` or `flows` operation. The final boundary of a chain has no insertion.
+The generated program name identifies the base chain, the race chain, and
+the boundary. The planner enumerates candidate boundaries from the declared
+flow edges. A program prints `[ SKIP ]` if its actual path cannot reach the
+selected boundary.
+
+At the fork, each chain captures the argument to its next operation from the
+common prefix. At the insertion point, the race chain consumes its own captured
+argument and updates the shared `Gv`. The base chain then resumes with its
+original argument and active flow identity. Each flow uses its own CV and both
+chains enforce CV checks. Second-order programs report a violation and exit
+with status 1. The block's `expect_result` applies to its first-order programs.
+
 ## Object specification
 
 ```text

@@ -42,6 +42,8 @@ class EntryProgram:
     segments: tuple[FlowSegment, ...]
     recursion_limit: int
     result_check: str = ""
+    target: str = ""
+    derivation_order: int = 1
 
 
 def entry_targets(source, lines):
@@ -286,6 +288,14 @@ def entry_programs(source, lines, imports, objects):
                 raise ValueError(f"{source}:{limit.number}: expected recursion_limit: positive integer")
             recursion_limit = int(value[1])
 
+        derivation_order = 1
+        if tail and tail[0].text.startswith("derivation_order:"):
+            order = tail.pop(0)
+            value = re.fullmatch(r"derivation_order:\s*([12])", order.text)
+            if order.indent != indentation or not value:
+                raise ValueError(f"{source}:{order.number}: expected derivation_order: 1 or 2")
+            derivation_order = int(value[1])
+
         expected = ""
         if tail and tail[-1].indent == indentation and tail[-1].text.startswith("expect_result:"):
             expected = result_expectation(source, tail.pop())
@@ -313,16 +323,19 @@ def entry_programs(source, lines, imports, objects):
                     suffix += 1
                 result_name = program_name
             result_check = f"checkResult {haskell_string(result_name)} {expected}" if expected else ""
-            programs[program_name] = EntryProgram(path, recursion_limit, result_check)
+            programs[program_name] = EntryProgram(path, recursion_limit, result_check, name, derivation_order)
     return programs
 
 
-def translate_main(source, program):
+def translate_main(source, program, insertion=None):
     segments = program.segments
-    uses_flow = len(segments) > 1 or segments[0].call.has_nexthop
-    selects_proc = any(segment.select_proc for segment in segments)
-    selects_flow = selects_proc or any(segment.call.flow_name for segment in segments)
+    uses_flow = bool(insertion) or len(segments) > 1 or segments[0].call.has_nexthop
+    plans = (program, insertion.race) if insertion else (program,)
+    all_segments = [segment for plan in plans for segment in plan.segments]
+    selects_proc = any(segment.select_proc for segment in all_segments)
+    selects_flow = selects_proc or any(segment.call.flow_name for segment in all_segments)
     imports = {}
+    definitions = []
 
     def qualified(call, name):
         imports.setdefault(call.module, set()).add(name)
@@ -340,67 +353,134 @@ def translate_main(source, program):
         name = call.label if not call.current_proc_cpu else f"proc.{call.label.rsplit('.', 1)[-1]}"
         return haskell_string(name)
 
-    if uses_flow:
-        definitions = []
-        proc_selected = False
-        for index, segment in enumerate(segments):
+    def next_step(steps, index, namespace, proc_selected):
+        args = [f"{namespace}step{index + 1}"]
+        if proc_selected:
+            args.append("procRef")
+        passes_value = bool(steps[index + 1].call.parameter_types)
+        if passes_value:
+            args.append("value")
+        return " ".join(args), passes_value
+
+    def handlers_for(call, boundary, name, proc_selected, boundary_action, alternate=None):
+        follow = qualified(call, "followHops")
+        if boundary is None:
+            return f"({follow} id)"
+        imports[call.module].add("HopHandlers(..)")
+        method = boundary.label.rsplit(".", 1)[-1]
+        parameters = [f"arg{n}" for n in range(len(boundary.parameter_types))]
+        capture = " procRef" if proc_selected else ""
+        callback = f"{name}Boundary{capture}"
+        hops = f"{name}Hops{capture}"
+        bindings = [f"{call.module}.hopTo_{method} = {callback}"]
+        if alternate:
+            other_method = alternate.label.rsplit(".", 1)[-1]
+            args = " ".join("_" for _ in alternate.parameter_types)
+            skip = f"FlowStep {label(alternate)} (pure Nothing)"
+            if args:
+                skip = f"\\{args} -> {skip}"
+            bindings.append(f"{call.module}.hopTo_{other_method} = {skip}")
+        definitions.append(
+            f"{hops} = {follow} $ \\hops ->\n"
+            f"    hops {{{', '.join(bindings)}}}"
+        )
+        parameters_decl = "".join(f" {arg}" for arg in parameters)
+        definitions.append(
+            f"{callback}{parameters_decl} = FlowStep {label(boundary)} $\n"
+            + indent(boundary_action(boundary, parameters), "    ")
+        )
+        return f"({hops})" if capture else hops
+
+    def advance(steps, index, namespace, proc_selected, call, args):
+        next_call, passes_value = next_step(steps, index, namespace, proc_selected)
+        invocation = invoke(call, args)
+        if passes_value:
+            return rf"{invocation} >>= \value -> pure (Just ({next_call}))"
+        return f"Just ({next_call}) <$ {invocation}"
+
+    def at_fork(call, args, proc_selected):
+        local = None
+        continuations = []
+        index = insertion.segment
+        for plan, namespace in ((insertion.base, "base"), (insertion.race, "race")):
+            lane = plan.segments[index]
+            if lane.boundary == insertion.fork:
+                next_call, passes_value = next_step(plan.segments, index, namespace, proc_selected)
+                continuations.append((f"(Just ({next_call}))", passes_value))
+            else:
+                local = (plan, namespace, lane)
+                continuations.append(("hop", False))
+
+        result_name = "value" if any(takes_value for _, takes_value in continuations) else "_"
+        if local:
+            plan, namespace, lane = local
+
+            def leave_local_segment(boundary, parameters):
+                return advance(plan.segments, index, namespace, proc_selected, boundary, parameters)
+
+            handlers = handlers_for(call, lane.boundary, namespace, proc_selected, leave_local_segment)
+            assignment = f"({result_name}, hop) <- {invoke(call, args, handlers)}"
+        else:
+            assignment = f"{result_name} <- {invoke(call, args)}"
+        paths = " ".join(path for path, _ in continuations)
+        return f"do\n    {assignment}\n    pure (Just (FlowFork {paths}))"
+
+    def render_steps(steps, namespace="", start=0, stop=None):
+        proc_selected = any(segment.select_proc for segment in steps[:start])
+        end = stop + 1 if stop is not None else len(steps)
+        for index in range(start, end):
+            segment = steps[index]
             call = segment.call
-            boundary = segment.boundary
-            args = ["incoming"] if index and call.parameter_types else [f"({arg})" for arg in call.arguments]
-            takes_value = index and call.parameter_types
+            at_last = index == stop
+            boundary = insertion.fork if at_last else segment.boundary
+            takes_value = index > 0 and bool(call.parameter_types)
+            args = ["incoming"] if takes_value else [f"({arg})" for arg in call.arguments]
             before_select = proc_selected
             proc_selected |= segment.select_proc
-            passes_value = boundary is not None and bool(segments[index + 1].call.parameter_types)
-            next_parts = [f"step{index + 1}"]
-            if proc_selected:
-                next_parts.append("procRef")
-            if passes_value:
-                next_parts.append("value")
-            next_step = " ".join(next_parts)
 
-            def continue_from(invocation):
-                if passes_value:
-                    return rf"{invocation} >>= \value -> pure (Just ({next_step}))"
-                return f"Just ({next_step}) <$ {invocation}"
+            def at_boundary(call, parameters):
+                if at_last:
+                    return at_fork(call, parameters, proc_selected)
+                return advance(steps, index, namespace, proc_selected, call, parameters)
 
             if boundary and boundary.label == call.label:
-                action = continue_from(invoke(call, args))
+                action = at_boundary(call, args)
             elif call.has_nexthop:
-                follow = qualified(call, "followHops")
-                handlers = f"({follow} id)"
-                if boundary:
-                    imports[call.module].add("HopHandlers(..)")
-                    method = boundary.label.rsplit(".", 1)[-1]
-                    parameters = [f"arg{n}" for n in range(len(boundary.parameter_types))]
-                    advance = continue_from(invoke(boundary, parameters))
-                    capture = " procRef" if proc_selected else ""
-                    callback = f"reachBoundary{index}{capture}"
-                    hops = f"hops{index}{capture}"
-                    definitions.append(
-                        f"{hops} = {follow} $ \\hops ->\n"
-                        f"    hops {{{call.module}.hopTo_{method} = {callback}}}"
-                    )
-                    parameters = "".join(f" {arg}" for arg in parameters)
-                    definitions.append(
-                        f"{callback}{parameters} = FlowStep {label(boundary)} $\n    {advance}"
-                    )
-                    handlers = f"({hops})" if capture else hops
+                alternate = insertion.alternate_fork if at_last else None
+                handlers = handlers_for(
+                    call, boundary, f"{namespace}step{index}", proc_selected, at_boundary, alternate,
+                )
                 action = "snd <$> " + invoke(call, args, handlers)
             else:
                 action = "Nothing <$ " + invoke(call, args)
 
             if call.flow_name:
                 selection = f"selectFlow (ObjectFlow {haskell_string(call.flow_name)})"
-                action = f"do\n    {selection}\n    {action}"
+                action = f"do\n    {selection}\n" + indent(action, "    ")
             if call.current_proc_cpu and not segment.select_proc:
-                action = f'do\n    selectFlow (InstanceFlow "proc" procRef)\n    {action}'
+                action = 'do\n    selectFlow (InstanceFlow "proc" procRef)\n' + indent(action, "    ")
             if segment.select_proc:
                 imports.setdefault("ProcAllocator", set()).add("proc_allocator_get")
                 action = load_template("current-proc", fragment=True).substitute(
-                    cpu=call.current_proc_cpu, action=action, label=haskell_string(call.label),
+                    cpu=call.current_proc_cpu, action=action.replace("\n", "\n                    "),
+                    label=haskell_string(call.label),
                 )
             parameters = (" procRef" if before_select else "") + (" incoming" if takes_value else "")
-            definitions.append(f"step{index}{parameters} = FlowStep {label(call)} $\n" + indent(action, "    "))
+            definitions.append(
+                f"{namespace}step{index}{parameters} = FlowStep {label(call)} $\n" + indent(action, "    ")
+            )
+
+    if insertion:
+        render_steps(segments, stop=insertion.segment)
+        render_steps(segments, "base", insertion.segment + 1)
+        render_steps(insertion.race.segments, "race", insertion.segment + 1)
+        after = insertion.after
+        if ".curr_proc." in after:
+            after = f"proc.{after.rsplit('.', 1)[-1]}"
+        entry = f"(runInterleaved {program.recursion_limit} {haskell_string(after)} {insertion.visit} step0)"
+        where = "\n  where\n" + indent("\n\n".join(definitions), "    ")
+    elif uses_flow:
+        render_steps(segments)
         entry = f"(runFlow {program.recursion_limit} step0)"
         where = "\n  where\n" + indent("\n\n".join(definitions), "    ")
     else:
@@ -419,9 +499,10 @@ def translate_main(source, program):
     uses_enums = any(segment.call.uses_enums for segment in segments)
     hook_imports = []
     if uses_flow:
-        hook_imports.extend(("FlowStep(..)", "runFlow"))
+        hook_imports.extend(("FlowStep(..)", "runInterleaved" if insertion else "runFlow"))
     if selects_flow:
         hook_imports.append("selectFlow")
+    result_check = "" if insertion else program.result_check
     return load_template("main").substitute(
         source=source.name,
         operation_imports=operation_imports,
@@ -433,6 +514,6 @@ def translate_main(source, program):
         flow_import=f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
-        result_imports="ExpectedResult(..), checkResult" if program.result_check else "runEntry",
-        run_entry=program.result_check or "runEntry",
+        result_imports="ExpectedResult(..), checkResult" if result_check else "runEntry",
+        run_entry=result_check or "runEntry",
     )
