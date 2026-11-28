@@ -2,7 +2,7 @@
 props:
     value: Int = 0
 
-get() -> Int:
+query get() -> Int:
     requires:
     actions:
         self.value
@@ -12,4 +12,5 @@ add_one(v: Int) -> ():
     requires:
     actions:
         self.value = v + 1
+        ()
     ensures:

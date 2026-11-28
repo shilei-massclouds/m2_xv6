@@ -1,3 +1,5 @@
+import adder.spec
+
 initial_cv:
     (0, 0, 0, 0)
     (Global, Global, Global, Global)
@@ -5,13 +7,18 @@ initial_cv:
 props:
     finished: Bool = False
 
-run() -> Int:
+read() -> Int:
     requires:
     actions:
-        let ret = adder.get()
-        adder.add_one(ret)
-        self.finished = True
+        let before = adder.get()
+        before
     ensures:
+    nexthop: write(before)
 
-is_finished() -> Bool:
-    self.finished
+write(before: Int) -> ():
+    requires:
+    actions:
+        adder.add_one(before)
+        self.finished = True
+        ()
+    ensures:

@@ -62,6 +62,9 @@ run: all
 	done
 
 test-suite: all
+ifneq ($(wildcard $(dir $(ENTRY_SPEC))verify.py),)
+	@python3 -B "$(dir $(ENTRY_SPEC))verify.py" $(PROGRAM_BINARIES)
+else
 	@for program in $(PROGRAM_BINARIES); do \
 	    test_name=$${program##*/}; \
 	    printf '\n[ RUN  ] %s\n' "$$test_name"; \
@@ -73,12 +76,21 @@ test-suite: all
 	        exit "$$status"; \
 	    fi; \
 	done
+endif
 
+test: export CASE := $(CASE)
 test:
 	@set -e; \
-	for entry in tests/*/main.spec; do \
+	case "$$CASE" in \
+	    '') set -- tests/*/main.spec ;; \
+	    */*|.|..) \
+	        printf 'CASE must be a test directory name: %s\n' "$$CASE" >&2; \
+	        exit 1 ;; \
+	    *) set -- "tests/$$CASE/main.spec" ;; \
+	esac; \
+	for entry in "$$@"; do \
 	    if [ ! -f "$$entry" ]; then \
-	        printf '%s\n' 'No test entry specifications found' >&2; \
+	        printf 'Test entry specification not found: %s\n' "$$entry" >&2; \
 	        exit 1; \
 	    fi; \
 	    printf '\nRunning %s\n' "$$entry"; \

@@ -1,33 +1,47 @@
 import adder.spec
+import race_flow.spec
 
 initial_cv:
     (0, 0, 0, 0)
     (Global, Global, Global, Global)
 
+props:
+    finished: Bool = False
+
 start() -> ():
     requires:
         adder.get() == 0
     actions:
+        ()
     ensures:
-    nexthop: run()
+    nexthop: read()
 
-run() -> ():
+read() -> Int:
     requires:
     actions:
-        let ret = adder.get()
-        adder.add_one(ret)
+        let before = adder.get()
+        before
     ensures:
-    nexthop: wait_and_check()
+    nexthop: write(before)
 
-wait_and_check() -> ():
+write(before: Int) -> ():
     requires:
-        race.is_finished() == True
+    actions:
+        adder.add_one(before)
+        self.finished = True
+        ()
+    ensures:
+    nexthop: wait_all()
+
+wait_all() -> ():
+    requires:
+        self.finished == True
+        race_flow.finished == True
     actions:
     ensures:
         adder.get() == 2
 
     requires:
-        race.is_finished() == False
     actions:
     ensures:
-    nexthop: wait_and_check()
+    nexthop: wait_all()
