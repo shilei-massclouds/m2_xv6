@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from json import dumps
 from os.path import relpath
 from pathlib import Path
 
@@ -29,6 +30,15 @@ def make_dependencies(objects, orders):
         f"IMPORTED_SPECS := {sources}\nOBJECT_MODULES := {modules}\n"
         f"PROGRAM_ORDERS := {order_numbers}\n{targets}{removed_sources}"
     )
+
+
+def result_manifest(programs, interleaved, higher):
+    entries = {name: program.target for name, program in programs.items()}
+    entries.update((name, plan.base.target) for name, plan in interleaved.items())
+    for plans in higher.values():
+        entries.update((name, plan.insertion.base.target) for name, plan in plans.items())
+    expected = {program.target: program.expected_results or (None,) for program in programs.values()}
+    return dumps({"entries": entries, "expected": expected}, indent=2) + "\n"
 
 
 def main():
@@ -69,20 +79,21 @@ def main():
             else:
                 files = {
                     "gv.hs": translate_global(source, objects),
+                    "results.json": result_manifest(programs, interleaved, higher),
                     **{
                         f"{name}.hs": translate(spec, objects)
                         for name, spec in objects.items()
                     },
                     **{
-                        f"entries1/{name}.hs": translate_main(source, program)
+                        f"entries1/{name}.hs": translate_main(source, name, program)
                         for name, program in programs.items()
                     },
                     **{
-                        f"entries2/{name}.hs": translate_main(source, plan.base, plan)
+                        f"entries2/{name}.hs": translate_main(source, name, plan.base, plan)
                         for name, plan in interleaved.items()
                     },
                     **{
-                        f"entries{order}/{name}.hs": translate_main(source, plan.insertion.base, plan.insertion, plan)
+                        f"entries{order}/{name}.hs": translate_main(source, name, plan.insertion.base, plan.insertion, plan)
                         for order, plans in higher.items() for name, plan in plans.items()
                     },
                 }

@@ -5,9 +5,11 @@ ENTRY_SPEC ?= main.spec
 BUILD_DIR ?= build
 TRANSLATOR := translator/translate.py
 TRANSLATOR_SOURCES := $(wildcard translator/*.py)
+RUN_PROGRAMS := translator/run_programs.py
 TEMPLATE_DIR := translator/templates
 TEMPLATES := $(wildcard $(TEMPLATE_DIR)/*.hs.tmpl)
 MAIN_DIR := $(BUILD_DIR)/main
+RESULTS_MANIFEST := $(MAIN_DIR)/results.json
 BIN_DIR := $(BUILD_DIR)/bin
 FRAMEWORK_DIR := $(BUILD_DIR)/framework
 FRAMEWORK_MODULES := $(addprefix $(FRAMEWORK_DIR)/,operation_hooks.hs Runtime/Contention.hs Runtime/List.hs Runtime/Result.hs Runtime/SyncPrimitives.hs)
@@ -26,7 +28,7 @@ $(BUILD_DIR)/specs.mk: $(ENTRY_SPEC) $(IMPORTED_SPECS) $(TRANSLATOR_SOURCES) Mak
 	@mkdir -p $(@D)
 	@python3 -B $(TRANSLATOR) --make-deps $< $@
 
-$(MAIN_MODULES) $(ENTRY_MODULES) &: $(BUILD_DIR)/specs.mk $(TEMPLATE_DIR) $(TEMPLATES)
+$(MAIN_MODULES) $(ENTRY_MODULES) $(RESULTS_MANIFEST) &: $(BUILD_DIR)/specs.mk $(TEMPLATE_DIR) $(TEMPLATES)
 	@python3 -B $(TRANSLATOR) --project $(ENTRY_SPEC) $(MAIN_DIR)
 
 $(FRAMEWORK_MODULES): $(FRAMEWORK_DIR)/%.hs: $(TEMPLATE_DIR)/runtime/%.hs.tmpl
@@ -46,36 +48,14 @@ endef
 
 $(foreach order,$(PROGRAM_ORDERS),$(eval $(call build_order,$(order))))
 
-run: all
-	@separator=; \
-	for program in $(PROGRAM_BINARIES); do \
-	    program_name=$${program##*/}; \
-	    printf '%b[ RUN  ] %s\n' "$$separator" "$$program_name"; \
-	    if "$$program"; then \
-	        printf '[ OK   ] %s\n' "$$program_name"; \
-	    else \
-	        status=$$?; \
-	        printf '[ FAIL ] %s (exit %s)\n' "$$program_name" "$$status" >&2; \
-	        exit "$$status"; \
-	    fi; \
-	    separator='\n'; \
-	done
+run: all $(RESULTS_MANIFEST)
+	@python3 -B $(RUN_PROGRAMS) run "$(RESULTS_MANIFEST)" $(PROGRAM_BINARIES)
 
-test-suite: all
+test-suite: all $(RESULTS_MANIFEST)
 ifneq ($(wildcard $(dir $(ENTRY_SPEC))verify.py),)
 	@python3 -B "$(dir $(ENTRY_SPEC))verify.py" $(PROGRAM_BINARIES)
 else
-	@for program in $(PROGRAM_BINARIES); do \
-	    test_name=$${program##*/}; \
-	    printf '\n[ RUN  ] %s\n' "$$test_name"; \
-	    if "$$program"; then \
-	        printf '[ PASS ] %s\n' "$$test_name"; \
-	    else \
-	        status=$$?; \
-	        printf '[ FAIL ] %s\n' "$$test_name" >&2; \
-	        exit "$$status"; \
-	    fi; \
-	done
+	@python3 -B $(RUN_PROGRAMS) test "$(RESULTS_MANIFEST)" $(PROGRAM_BINARIES)
 endif
 
 test: export CASE := $(CASE)

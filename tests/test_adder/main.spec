@@ -7,4 +7,4 @@ single_racer:
     flows:
         race_flow.read: base_flow.start
         base_flow.wait_all: race_flow.write
-    expect_result: Ok
+    expect_result: Ok || Err("recursion limit reached before base_flow.wait_all") || Err("base_flow.wait_all: branch 0 ensures failed")

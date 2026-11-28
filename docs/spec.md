@@ -45,14 +45,19 @@ the block name for its executable. If a generated name is already in use, a
 numeric suffix such as `_2` is appended.
 
 An entry block can end with `expect_result: Ok` or
-`expect_result: Err("message fragment")`. `Ok` expects normal completion.
+`expect_result: Err("message fragment")`. Join alternatives with `||`, as in
+`expect_result: Ok || Err("no matching requires")`. `Ok` expects normal completion.
 `Err` matches a nonempty fragment of a CV violation report or a Haskell `error`
 message. Use `\n` to match across report lines.
-A matching result is reported and exits with status 0. A mismatch prints the
-expected and actual results to standard error and exits with status 1.
-`expect_result` applies to each full path generated from the block. An executable
-without `expect_result` reports a CV violation to standard error and exits with
-status 1.
+
+Each executable generated from the block checks the alternatives in declaration
+order, at every derivation order. The first match exits with status 0. A
+mismatch prints the expected and actual results to standard error and exits
+with status 1. Omitting `expect_result` accepts normal completion.
+
+After running the programs, `make run` and `make test` print a `Summary` for each
+entry block. Counts show how many programs matched each alternative, including
+zero. A skipped candidate is counted as `Skipped`.
 
 ## Second-order derivation
 
@@ -76,8 +81,8 @@ At the fork, each chain captures the argument to its next operation from the
 common prefix. At the insertion point, the race chain consumes its own captured
 argument and updates the shared `Gv`. The base chain then resumes with its
 original argument and active flow identity. Each flow uses its own CV and both
-chains enforce CV checks. Second-order programs report a violation and exit
-with status 1. The block's `expect_result` applies to its first-order programs.
+chains enforce CV checks. The block's `expect_result` determines whether a
+reported violation is an accepted result.
 
 ## Third- and higher-order derivation
 

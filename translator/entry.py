@@ -15,6 +15,7 @@ from .spec import (
 FLOW_METHOD = rf"{IDENTIFIER}(?:\.curr_proc)?\.{IDENTIFIER}"
 FLOW = re.compile(rf"({FLOW_METHOD}):\s*(.+)")
 ENTRY_TARGET = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_-]*):")
+RESULT_ALTERNATIVE = re.compile(rf"\s*(?:Ok|Err\(\s*({STRING})\s*\))\s*(\|\||$)")
 
 
 @dataclass
@@ -42,9 +43,10 @@ class FlowSegment:
 class EntryProgram:
     segments: tuple[FlowSegment, ...]
     recursion_limit: int
-    result_check: str = ""
+    expected_results: tuple[str | None, ...] = ()
     target: str = ""
     derivation_order: int = 1
+    result_name: str = ""
 
 
 def entry_targets(source, lines):
@@ -77,20 +79,24 @@ def entry_targets(source, lines):
 
 
 def result_expectation(source, line):
-    if re.fullmatch(r"expect_result:\s*Ok", line.text):
-        return "Ok"
-    match = re.fullmatch(rf"expect_result:\s*Err\(\s*({STRING})\s*\)", line.text)
-    if match:
+    text = line.text.removeprefix("expect_result:")
+    expected = []
+    pos = 0
+    while match := RESULT_ALTERNATIVE.match(text, pos):
         try:
-            message = loads(match[1])
+            message = loads(match[1]) if match[1] is not None else None
         except ValueError as error:
             raise ValueError(
                 f"{source}:{line.number}: invalid error message string"
             ) from error
-        if message:
-            return f"(Err {haskell_string(message)})"
+        if message == "":
+            break
+        expected.append(message)
+        if not match[2]:
+            return tuple(dict.fromkeys(expected))
+        pos = match.end()
     raise ValueError(
-        f'{source}:{line.number}: expected expect_result: Ok or Err("nonempty message")'
+        f'{source}:{line.number}: expected Ok or Err("nonempty message"), separated by ||'
     )
 
 
@@ -297,7 +303,7 @@ def entry_programs(source, lines, imports, objects):
                 raise ValueError(f"{source}:{order.number}: expected derivation_order: positive integer")
             derivation_order = int(value[1])
 
-        expected = ""
+        expected = ()
         if tail and tail[-1].indent == indentation and tail[-1].text.startswith("expect_result:"):
             expected = result_expectation(source, tail.pop())
 
@@ -323,12 +329,11 @@ def entry_programs(source, lines, imports, objects):
                     program_name = f"{base}_{suffix}"
                     suffix += 1
                 result_name = program_name
-            result_check = f"checkResult {haskell_string(result_name)} {expected}" if expected else ""
-            programs[program_name] = EntryProgram(path, recursion_limit, result_check, name, derivation_order)
+            programs[program_name] = EntryProgram(path, recursion_limit, expected, name, derivation_order, result_name)
     return programs
 
 
-def translate_main(source, program, insertion=None, delayed=None):
+def translate_main(source, name, program, insertion=None, delayed=None):
     segments = program.segments
     uses_flow = bool(insertion) or len(segments) > 1 or segments[0].call.has_nexthop
     plans = (program, insertion.race) if insertion else (program,)
@@ -516,7 +521,14 @@ def translate_main(source, program, insertion=None, delayed=None):
         hook_imports.extend(("FlowStep(..)", run if insertion else "runFlow"))
     if selects_flow:
         hook_imports.append("selectFlow")
-    result_check = "" if insertion else program.result_check
+    run_entry = "runEntry"
+    if program.expected_results:
+        expected = ", ".join(
+            "Ok" if fragment is None else f"Err {haskell_string(fragment)}"
+            for fragment in program.expected_results
+        )
+        result_name = haskell_string(name if insertion else program.result_name)
+        run_entry = f"checkResult {result_name} [{expected}]"
     return load_template("main").substitute(
         source=source.name,
         operation_imports=operation_imports,
@@ -528,6 +540,6 @@ def translate_main(source, program, insertion=None, delayed=None):
         flow_import=f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "",
         void_import="" if returns_unit else "import Control.Monad (void)\n",
         void_call="" if returns_unit else "void $ ",
-        result_imports="ExpectedResult(..), checkResult" if result_check else "runEntry",
-        run_entry=result_check or "runEntry",
+        result_imports="ExpectedResult(..), checkResult" if program.expected_results else "runEntry",
+        run_entry=run_entry,
     )

@@ -6,6 +6,7 @@ import Control.Monad.State.Strict (StateT, gets, modify')
 import qualified Data.Map.Strict as Map
 import Gv (FlowId, Gv, activeFlow, activateFlow, cv, flowTarget)
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
+import Runtime.Result (skipEntry)
 import Runtime.SyncPrimitives (Guard, acquire)
 
 enter :: String -> String -> Visibility -> [Guard] -> [String] -> StateT Gv IO [StateT Gv IO ()]
@@ -73,9 +74,11 @@ runFlow limit = runFrom limit Map.empty . Just
 runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT Gv IO ()
 runInterleaved limit insertionPoint occurrence = runSplice limit insertionPoint occurrence insertRace
   where
-    insertRace raceVisits (raceOrigin, raceStep) baseVisits name base = do
+    insertRace raceVisits (raceOrigin, raceStep) baseVisits name base =
         case raceStep of
-            Nothing -> skipped insertionPoint "race chain has no continuation"
+            Nothing -> do
+                runFrom limit baseVisits base
+                skipped insertionPoint "race chain has no continuation"
             Just _ -> do
                 baseFlow <- gets activeFlow
                 reportRace name
@@ -83,7 +86,7 @@ runInterleaved limit insertionPoint occurrence = runSplice limit insertionPoint 
                 runFrom limit raceVisits raceStep
                 selectFlow baseFlow
                 reportResume name
-        runFrom limit baseVisits base
+                runFrom limit baseVisits base
 
 runSplice :: Integer -> String -> Integer
           -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT Gv IO ())
@@ -179,4 +182,4 @@ reportResume :: String -> StateT Gv IO ()
 reportResume name = liftIO $ putStrLn ("[ RESUME ] after " ++ name)
 
 skipped :: String -> String -> StateT Gv IO ()
-skipped point reason = liftIO $ putStrLn ("[ SKIP ] " ++ point ++ ": " ++ reason)
+skipped point reason = liftIO (skipEntry point reason)
