@@ -6,7 +6,7 @@ from itertools import groupby
 from json import loads
 from textwrap import indent
 
-from .haskell import constant_expression, haskell_string, load_template
+from .haskell import constant_expression, has_action_boundaries, haskell_string, load_template
 from .spec import (
     IDENTIFIER, OBJECT_CALL, STRING, SpecType,
     call_arguments, module_name, visible_enums,
@@ -28,6 +28,7 @@ class EntryCall:
     result: SpecType
     uses_enums: bool
     has_nexthop: bool
+    has_action_boundaries: bool
     current_proc_cpu: str | None = None
     flow_name: str | None = None
 
@@ -128,6 +129,7 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
         operation.result,
         bool(enums),
         operation.has_nexthop,
+        has_action_boundaries(operation),
         flow_name=target if spec.initial_cv is not None else None,
     )
 
@@ -152,6 +154,7 @@ def resolve_flow_call(source, number, label, imports, objects):
     return EntryCall(
         module_name(proc.source), f"proc_{method}", label, [],
         tuple(operation.arguments.values()), operation.result, False, operation.has_nexthop,
+        has_action_boundaries(operation),
         current_proc_cpu=owner,
     )
 
@@ -347,12 +350,20 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         imports.setdefault(call.module, set()).add(name)
         return f"{call.module}.{name}"
 
-    def invoke(call, args, handlers=None):
-        if handlers is None:
-            name = qualified(call, call.binding)
-        else:
+    def invoke(call, args, handlers=None, *, flow=False):
+        if handlers is not None:
             name = qualified(call, call.binding + "'step")
-            args = [handlers, *args]
+            args = ["_actionHook", handlers, *args]
+        elif flow and call.has_action_boundaries and call.has_nexthop:
+            name = qualified(call, call.binding + "'step")
+            follow = qualified(call, "followHops")
+            invocation = " ".join([name, "_actionHook", f"({follow} id)", *args])
+            return f"(fst <$> {invocation})"
+        elif flow and call.has_action_boundaries:
+            name = qualified(call, call.binding + "'actions")
+            args = ["_actionHook", *args]
+        else:
+            name = qualified(call, call.binding)
         return " ".join([name, *args])
 
     def stage_label(name):
@@ -384,7 +395,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         if alternate:
             other_method = alternate.label.rsplit(".", 1)[-1]
             args = " ".join("_" for _ in alternate.parameter_types)
-            skip = f"FlowStep {label(alternate)} (pure Nothing)"
+            skip = f"FlowStep {label(alternate)} (\\_ -> pure Nothing)"
             if args:
                 skip = f"\\{args} -> {skip}"
             bindings.append(f"{call.module}.hopTo_{other_method} = {skip}")
@@ -394,14 +405,14 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         )
         parameters_decl = "".join(f" {arg}" for arg in parameters)
         definitions.append(
-            f"{callback}{parameters_decl} = FlowStep {label(boundary)} $\n"
+            f"{callback}{parameters_decl} = FlowStep {label(boundary)} $ \\_actionHook ->\n"
             + indent(boundary_action(boundary, parameters), "    ")
         )
         return f"({hops})" if capture else hops
 
     def advance(steps, index, namespace, proc_selected, call, args):
         next_call, passes_value = next_step(steps, index, namespace, proc_selected)
-        invocation = invoke(call, args)
+        invocation = invoke(call, args, flow=True)
         if passes_value:
             return rf"{invocation} >>= \value -> pure (Just ({next_call}))"
         return f"Just ({next_call}) <$ {invocation}"
@@ -429,7 +440,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
             handlers = handlers_for(call, lane.boundary, namespace, proc_selected, leave_local_segment)
             assignment = f"({result_name}, hop) <- {invoke(call, args, handlers)}"
         else:
-            assignment = f"{result_name} <- {invoke(call, args)}"
+            assignment = f"{result_name} <- {invoke(call, args, flow=True)}"
         paths = " ".join(path for path, _ in continuations)
         return f"do\n    {assignment}\n    pure (Just (FlowFork {paths}))"
 
@@ -460,7 +471,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
                 )
                 action = "snd <$> " + invoke(call, args, handlers)
             else:
-                action = "Nothing <$ " + invoke(call, args)
+                action = "Nothing <$ " + invoke(call, args, flow=True)
 
             if call.flow_name:
                 selection = f"selectFlow (ObjectFlow {haskell_string(call.flow_name)})"
@@ -472,12 +483,15 @@ def translate_main(source, name, program, insertion=None, delayed=None):
                 action = load_template("current-proc", fragment=True).substitute(
                     cpu=call.current_proc_cpu, action=action.replace("\n", "\n                    "),
                     label=haskell_string(call.label),
-                    step=f"pure $ Just $ FlowStep {label(call)} $ " if delayed else "",
+                    step=f"pure $ Just $ FlowStep {label(call)} $ \\_actionHook -> " if delayed else "",
                 )
             parameters = (" procRef" if before_select else "") + (" incoming" if takes_value else "")
-            step = "FlowChoice" if delayed and segment.select_proc else f"FlowStep {label(call)}"
+            step = (
+                "FlowChoice $" if delayed and segment.select_proc
+                else f"FlowStep {label(call)} $ \\_actionHook ->"
+            )
             definitions.append(
-                f"{namespace}step{index}{parameters} = {step} $\n" + indent(action, "    ")
+                f"{namespace}step{index}{parameters} = {step}\n" + indent(action, "    ")
             )
 
     if insertion:
@@ -486,6 +500,10 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         render_steps(insertion.race.segments, "race", insertion.segment + 1)
         run = "runInterleaved"
         splice = f"{program.recursion_limit} {stage_label(insertion.after)} {insertion.visit}"
+        if insertion.before_action is not None:
+            run = "runInterleavedActions"
+            branch, action = insertion.before_action
+            splice += f" ({branch}, {action})"
         if delayed:
             run = "runScheduled"
             batches = []

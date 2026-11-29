@@ -5,6 +5,7 @@ from hashlib import sha256
 from itertools import combinations_with_replacement, permutations
 
 from .entry import EntryCall, EntryProgram
+from .haskell import action_boundaries
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class Insertion:
     after: str
     visit: int
     alternate_fork: EntryCall | None = None
+    before_action: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,7 @@ def next_stages(program, index, label, objects):
 
 def walk_stages(program, starts, objects, visits=None, *, track_path=False):
     # Counts are relative to the fork and include distinct visits on bounded loops.
-    # Walk only explicit flow edges. Actions inside a method run to completion.
+    # Follow explicit flow edges. Each visit represents one method invocation.
     pending = [(index, label, visits or {}, ()) for index, label in reversed(starts)]
     visited = set()
     while pending:
@@ -97,12 +99,19 @@ def walk_stages(program, starts, objects, visits=None, *, track_path=False):
 def insertion_points(program, segment_index, fork, objects):
     yielded = set()
     for label, visits, following, _, _ in walk_stages(program, [(segment_index, fork)], objects):
-        if not following:
-            continue
-        point = (label, visits[operation_label(label)])
-        if point not in yielded:
-            yielded.add(point)
-            yield point
+        visit = visits[operation_label(label)]
+        boundaries = [None] if following else []
+        if label != fork or visit != 1:
+            boundaries.extend(
+                (branch, action)
+                for branch, definition in enumerate(branches(label, objects))
+                for action in action_boundaries(definition.actions).values()
+            )
+        for boundary in boundaries:
+            point = (label, visit, boundary)
+            if point not in yielded:
+                yielded.add(point)
+                yield point
 
 
 def flow_identity(segment, inherited):
@@ -150,10 +159,15 @@ def interleaved_programs(programs, objects):
             ]
             if identities[0] == identities[1]:
                 continue
-            for after, visit in insertion_points(base, index, fork.label, objects):
-                name = f"{base_name}__race_{race_name}__after_{after.replace('.', '_')}"
-                if visit > 1:
-                    name += f"_{visit}"
+            for method, visit, before_action in insertion_points(base, index, fork.label, objects):
+                if before_action:
+                    branch, action = before_action
+                    point = f"in_{method.replace('.', '_')}__branch_{branch}__before_action_{action}"
+                    if visit > 1:
+                        point += f"__visit_{visit}"
+                else:
+                    point = point_name((method, visit))
+                name = f"{base_name}__race_{race_name}__{point}"
                 if name in programs or name in interleaved:
                     name += f"__from_{fork.label.replace('.', '_')}"
                 candidate = name
@@ -161,7 +175,7 @@ def interleaved_programs(programs, objects):
                 while candidate in programs or candidate in interleaved:
                     candidate = f"{name}_{suffix}"
                     suffix += 1
-                interleaved[candidate] = Insertion(base, race, index, fork, after, visit, alternate)
+                interleaved[candidate] = Insertion(base, race, index, fork, method, visit, alternate, before_action)
     return interleaved
 
 
@@ -202,6 +216,8 @@ def higher_order_programs(programs, interleaved, objects):
     orders = {}
     used_names = set(programs) | set(interleaved)
     for name, insertion in interleaved.items():
+        if insertion.before_action is not None:
+            continue
         max_delays = insertion.base.derivation_order - 2
         if max_delays < 1:
             continue

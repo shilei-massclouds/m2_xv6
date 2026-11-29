@@ -48,6 +48,21 @@ SYNC_PRIMITIVES = {
 }
 
 
+def action_boundaries(actions):
+    """Map each boundary's source line to the one-based action it precedes."""
+    retained = []
+    for line in actions:
+        call = SYNC_CALL.fullmatch(line.text)
+        if call and ".".join(call.groups()[:2]) in SYNC_PRIMITIVES:
+            continue
+        retained.append(line.number)
+    return {line: index for index, line in enumerate(retained[1:], 2)}
+
+
+def has_action_boundaries(operation):
+    return not operation.query and any(action_boundaries(branch.actions) for branch in operation.branches)
+
+
 TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
 
 
@@ -476,6 +491,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     )
     has_nexthop = operation.has_nexthop
     step_name = f"{name}'step"
+    has_boundaries = has_action_boundaries(operation)
+    action_hook = "actionHook" if has_boundaries else "_actionHook"
     reads_before = False
     fallback_guard = "otherwise"
     query_name = f"{name}'snapshot"
@@ -525,7 +542,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 ))
             continue
         actions = []
+        boundaries = action_boundaries(branch.actions)
         for line in branch.actions[:-1]:
+            if line.number in boundaries:
+                actions.append(f"{action_hook} {index} {boundaries[line.number]}")
             local = ACTION_BINDING.fullmatch(line.text)
             if local:
                 value = render_action(Line(line.number, line.indent, local[2]))
@@ -535,6 +555,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         last = branch.actions[-1] if branch.actions else Line(0, 8, "()")
         if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
+        if last.number in boundaries:
+            actions.append(f"{action_hook} {index} {boundaries[last.number]}")
         last_action = render_action(last)
         branch_result = "result"
         hop_snapshot = False
@@ -632,14 +654,26 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     exports = f"{name}, {query_name}" if operation.query else name
     wrapper = ""
     signature = public_signature
+    implementation = name
+    prefix = ""
     if has_nexthop:
-        exports = f"{name}, {step_name}"
+        implementation = step_name
+        prefix = f" {action_hook} hops"
         signature = " -> ".join([
-            "HopHandlers", *argument_types, f"StateT Gv IO ({result_type}, Maybe OperationHooks.FlowStep)"
+            "OperationHooks.ActionHook", "HopHandlers", *argument_types,
+            f"StateT Gv IO ({result_type}, Maybe OperationHooks.FlowStep)",
         ])
+        invocation = f"fst <$> {implementation} OperationHooks.noActionHook (followHops id){binding_args}"
+    elif has_boundaries:
+        implementation = f"{name}'actions"
+        prefix = f" {action_hook}"
+        signature = "OperationHooks.ActionHook -> " + public_signature
+        invocation = f"{implementation} OperationHooks.noActionHook{binding_args}"
+    if prefix:
+        exports = f"{name}, {implementation}"
         qualified_imports.add("OperationHooks")
         wrapper = load_template("flow-operation", fragment=True).substitute(
-            name=name, signature=public_signature, args=binding_args, step=step_name
+            name=name, signature=public_signature, args=binding_args, invocation=invocation
         ) + "\n\n"
     guard_list = f"[{', '.join(guards)}]"
     if dynamic:
@@ -649,9 +683,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         exports,
         not direct,
         wrapper + load_template("operation", fragment=True).substitute(
-            name=step_name if has_nexthop else name,
+            name=implementation,
             signature=signature,
-            binding=(step_name + " hops" if has_nexthop else name) + binding_args,
+            binding=implementation + prefix + binding_args,
             object_name=object_name,
             operation_name=operation.name,
             hook="withFlowOperation" if dynamic else "withOperation",
@@ -687,13 +721,16 @@ def render_hop_handlers(spec, qualified_imports, type_names):
         types = [kind.render(resolve) for kind in operation.arguments.values()]
         fields.append(f"hopTo_{name} :: " + " -> ".join([*types, "OperationHooks.FlowStep"]))
         binding = f"{own_name}_{name}"
-        invocation = (
-            "snd <$> " + " ".join([binding + "'step", "hops", *args])
-            if operation.has_nexthop else "Nothing <$ " + " ".join([binding, *args])
-        )
+        hook = "actionHook" if has_action_boundaries(operation) else "_actionHook"
+        if operation.has_nexthop:
+            invocation = "snd <$> " + " ".join([binding + "'step", hook, "hops", *args])
+        elif has_action_boundaries(operation):
+            invocation = "Nothing <$ " + " ".join([binding + "'actions", hook, *args])
+        else:
+            invocation = "Nothing <$ " + " ".join([binding, *args])
         callback = ("\\" + " ".join(args) + " -> ") if args else ""
         label = haskell_string(f"{own_name}.{name}")
-        defaults.append(f"hopTo_{name} = {callback}OperationHooks.FlowStep {label} ({invocation})")
+        defaults.append(f"hopTo_{name} = {callback}OperationHooks.FlowStep {label} (\\{hook} -> {invocation})")
     return load_template("hop-handlers", fragment=True).substitute(
         fields="\n    , ".join(fields), defaults="\n        , ".join(defaults)
     )

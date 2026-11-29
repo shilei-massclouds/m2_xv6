@@ -68,21 +68,32 @@ first-order programs followed by the second-order programs.
 
 Each second-order program pairs two paths from the same entry block. It runs
 the common prefix once, then inserts the race chain's suffix at a boundary in
-the base chain. Each pair is tried in both directions. A boundary follows the
-completed operation, including its `ensures` and `exit`, and precedes the next
-`nexthop` or `flows` operation. The reverse pairing already covers the
-execution order that would result from inserting at the final boundary.
+the base chain. Each pair is tried in both directions. A method boundary follows
+the completed operation, including its `ensures` and `exit`, and precedes the
+next `nexthop` or `flows` operation. The reverse pairing already covers the
+execution order that would result from inserting at the final method boundary.
+
+After the fork, second order also inserts the entire race suffix between
+adjacent action lines in a base-chain method. To count these boundaries, omit
+one-sided synchronization calls such as `RemoteCpus.enable()`. They still run
+in source order. For `read`, `RemoteCpus.enable()`, `write`, the boundary is
+immediately before `write`, after the CV update. The first and last action
+groups execute with the method's entry and exit code, respectively. An ordinary
+call in `actions` runs as part of its enclosing line. Higher orders use method
+boundaries for their insertions.
+
 The generated program name identifies the base chain, the race chain, and
-the boundary. The planner enumerates candidate boundaries from the declared
-flow edges. A program prints `[ SKIP ]` if its actual path cannot reach the
-selected boundary.
+the boundary. For an action boundary it also identifies the branch and the
+next action's position after filtering. A program prints `[ SKIP ]` if its
+actual path cannot reach the selected boundary.
 
 At the fork, each chain captures the argument to its next operation from the
 common prefix. At the insertion point, the race chain consumes its own captured
 argument and updates the shared `Gv`. The base chain then resumes with its
-original argument and active flow identity. Each flow uses its own CV and both
-chains enforce CV checks. The block's `expect_result` determines whether a
-reported violation is an accepted result.
+original argument and active flow identity. A suspended method also keeps its
+local bindings, entry snapshots, and active guards. Each flow uses its own CV
+and both chains enforce CV checks. The block's `expect_result` determines
+whether a reported violation is an accepted result.
 
 ## Third- and higher-order derivation
 

@@ -1,8 +1,13 @@
-module OperationHooks (withOperation, withFlowOperation, selectFlow, FlowStep(..), runFlow, runInterleaved, runScheduled) where
+module OperationHooks
+    ( withOperation, withFlowOperation, selectFlow
+    , ActionHook, noActionHook, FlowStep(..)
+    , runFlow, runInterleaved, runInterleavedActions, runScheduled
+    ) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State.Strict (StateT, gets, modify')
+import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Gv (FlowId, Gv, activeFlow, activateFlow, cv, flowTarget)
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
@@ -42,16 +47,25 @@ runOperation name target visibility guards protectedBy action = do
 selectFlow :: FlowId -> StateT Gv IO ()
 selectFlow = modify' . activateFlow
 
+type ActionHook = Int -> Int -> StateT Gv IO ()
+
+noActionHook :: ActionHook
+noActionHook _ _ = pure ()
+
 data FlowStep
-    = FlowStep String (StateT Gv IO (Maybe FlowStep))
+    = FlowStep String (ActionHook -> StateT Gv IO (Maybe FlowStep))
     | FlowFork (Maybe FlowStep) (Maybe FlowStep)
     | FlowChoice (StateT Gv IO (Maybe FlowStep))
 
 type Visits = Map.Map String Integer
 
-advance :: Integer -> Visits -> String -> StateT Gv IO (Maybe FlowStep)
+advance :: Integer -> Visits -> String -> (ActionHook -> StateT Gv IO (Maybe FlowStep))
         -> StateT Gv IO (Visits, Maybe FlowStep)
-advance limit visits name action
+advance limit visits name action = advanceWith limit visits name (action noActionHook)
+
+advanceWith :: Integer -> Visits -> String -> StateT Gv IO (Maybe FlowStep)
+        -> StateT Gv IO (Visits, Maybe FlowStep)
+advanceWith limit visits name action
     | count >= limit =
         error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
     | otherwise = do
@@ -72,26 +86,39 @@ runFlow :: Integer -> FlowStep -> StateT Gv IO ()
 runFlow limit = runFrom limit Map.empty . Just
 
 runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT Gv IO ()
-runInterleaved limit insertionPoint occurrence = runSplice limit insertionPoint occurrence insertRace
+runInterleaved limit insertionPoint occurrence =
+    interleave limit insertionPoint occurrence Nothing
+
+runInterleavedActions :: Integer -> String -> Integer -> (Int, Int) -> FlowStep -> StateT Gv IO ()
+runInterleavedActions limit insertionPoint occurrence boundary =
+    interleave limit insertionPoint occurrence (Just boundary)
+
+interleave :: Integer -> String -> Integer -> Maybe (Int, Int) -> FlowStep -> StateT Gv IO ()
+interleave limit insertionPoint occurrence boundary =
+    runSplice limit insertionPoint occurrence boundary insertRace
   where
-    insertRace raceVisits (raceOrigin, raceStep) baseVisits name base =
+    insertRace raceVisits race@(_, raceStep) baseVisits name base =
         case raceStep of
             Nothing -> do
                 runFrom limit baseVisits base
                 skipped insertionPoint "race chain has no continuation"
             Just _ -> do
-                baseFlow <- gets activeFlow
-                reportRace name
-                selectFlow raceOrigin
-                runFrom limit raceVisits raceStep
-                selectFlow baseFlow
-                reportResume name
+                runRaceChain limit raceVisits race name
                 runFrom limit baseVisits base
 
-runSplice :: Integer -> String -> Integer
+runRaceChain :: Integer -> Visits -> (FlowId, Maybe FlowStep) -> String -> StateT Gv IO ()
+runRaceChain limit raceVisits (raceOrigin, raceStep) name = do
+    baseFlow <- gets activeFlow
+    reportRace name
+    selectFlow raceOrigin
+    runFrom limit raceVisits raceStep
+    selectFlow baseFlow
+    reportResume name
+
+runSplice :: Integer -> String -> Integer -> Maybe (Int, Int)
           -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT Gv IO ())
           -> FlowStep -> StateT Gv IO ()
-runSplice limit insertionPoint occurrence insertRace = prefix Map.empty "" . Just
+runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty "" . Just
   where
     prefix _ _ Nothing = skipped insertionPoint "common prefix ended before the fork"
     prefix visits _ (Just (FlowStep name action)) = do
@@ -104,14 +131,35 @@ runSplice limit insertionPoint occurrence insertRace = prefix Map.empty "" . Jus
 
     runBase _ _ _ _ _ Nothing = skipped insertionPoint "base chain ended before insertion"
     runBase raceVisits baseVisits race name remaining base
-        | name == insertionPoint && remaining == 1 = insertRace raceVisits race baseVisits name base
+        | Nothing <- boundary, name == insertionPoint && remaining == 1 =
+            insertRace raceVisits race baseVisits name base
     runBase raceVisits baseVisits race name remaining (Just (FlowChoice choose)) =
         choose >>= runBase raceVisits baseVisits race name remaining
     runBase raceVisits baseVisits race name remaining (Just (FlowStep nextName action)) = do
-        (updated, next) <- advance limit baseVisits nextName action
         let remaining' = if name == insertionPoint then remaining - 1 else remaining
-        runBase raceVisits updated race nextName remaining' next
+        case boundary of
+            Just (branch, line) | nextName == insertionPoint && remaining' == 1 ->
+                insertBeforeAction raceVisits baseVisits race nextName branch line action
+            _ -> do
+                (updated, next) <- advance limit baseVisits nextName action
+                runBase raceVisits updated race nextName remaining' next
     runBase _ _ _ _ _ (Just (FlowFork _ _)) = error "unexpected fork in base chain"
+
+    insertBeforeAction raceVisits baseVisits race@(_, raceStep) name branch line action = do
+        reached <- liftIO (newIORef False)
+        let point = name ++ " [branch " ++ show branch ++ ", before action " ++ show line ++ "]"
+            hook currentBranch currentLine
+                | (currentBranch, currentLine) == (branch, line) = do
+                    case raceStep of
+                        Nothing -> skipped point "race chain has no continuation"
+                        Just _ -> runRaceChain limit raceVisits race point
+                    liftIO (writeIORef reached True)
+                | otherwise = pure ()
+        (updated, next) <- advanceWith limit baseVisits name (action hook)
+        found <- liftIO (readIORef reached)
+        if found
+            then runFrom limit updated next
+            else skipped point "base chain did not reach the planned action boundary"
 
 resolveStep :: Maybe FlowStep -> StateT Gv IO (Maybe FlowStep)
 resolveStep (Just (FlowChoice choose)) = choose >>= resolveStep
@@ -122,7 +170,7 @@ type RaceBatch = (Maybe (String, Integer), Integer)
 runScheduled :: Integer -> String -> Integer -> Integer -> String -> [RaceBatch]
              -> FlowStep -> StateT Gv IO ()
 runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
-    runSplice limit insertionPoint occurrence (runBatch prefixLength schedule Map.empty)
+    runSplice limit insertionPoint occurrence Nothing (runBatch prefixLength schedule Map.empty)
   where
     runBatch count remaining offsets raceVisits (raceFlow, race) baseVisits name base = do
         baseFlow <- gets activeFlow

@@ -37,7 +37,8 @@ finish(value: Int) -> ():
         ()
     ensures:
         CV == (1, -1, 1, 1)
-        self.finished_at == transfer.visits
+        self.finished_at == visited
+        transfer.visits >= self.finished_at
     nexthop: resume(34)
 
 resume(value: Int) -> ():
@@ -54,7 +55,8 @@ resume(value: Int) -> ():
         ()
     ensures:
         CV == (0, -1, 1, 1)
-        self.resumed_at == transfer.visits
+        self.resumed_at == visited
+        transfer.visits >= self.resumed_at
     nexthop: done(45)
 
 done(value: Int) -> ():
