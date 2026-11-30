@@ -444,15 +444,26 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 declarations.append(declaration)
             else:
                 value, reads = contract_condition(line, snapshot)
-                expressions.append(value)
+                expressions.append((line, value))
             reads_state |= reads
         if reads_state:
             state_imports.add("get")
-        if len(expressions) <= 1:
-            condition = next(iter(expressions), "True")
-        else:
-            condition = " && ".join(f"({value})" for value in expressions)
-        return condition, declarations, reads_state
+        return expressions, declarations, reads_state
+
+    def conjunction(expressions):
+        if len(expressions) == 1:
+            return expressions[0][1]
+        return " && ".join(f"({value})" for _, value in expressions) or "True"
+
+    def with_ensures(expressions, index, result):
+        for line, condition in reversed(expressions):
+            report = haskell_string(
+                f"{label}: branch {index} ensures failed\n"
+                f"    source:    {relpath(source)}:{line.number}\n"
+                f"    condition: {line.text}"
+            )
+            result = f"(if {condition} then {result} else error {report})"
+        return result
 
     def branch_guards(lines):
         guards = []
@@ -615,13 +626,14 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             fallback_guard = "otherwise, GHC.Exts.considerAccessible"
             guard, reads = branch_guards(branch.requires)
             requires_definition = ""
-        elif operation.query:
-            requires, _, reads = conditions(branch.requires, "before")
-            guard = f"({requires})"
         else:
-            requires, _, reads = conditions(branch.requires, "before")
-            guard = f"requires{index}"
-            requires_definition = f"requires{index} = {requires}\n        "
+            requirements, _, reads = conditions(branch.requires, "before")
+            requires = conjunction(requirements)
+            if operation.query:
+                guard = f"({requires})"
+            else:
+                guard = f"requires{index}"
+                requires_definition = f"requires{index} = {requires}\n        "
         reads_before |= reads
         action = f"action{index}" + "".join(
             f" {bindings[name]}" for name in bindings if name not in arguments
@@ -635,9 +647,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 raise ValueError(f"{source}:{line.number}: a query branch needs one value expression")
             value, _ = contract_expression(line, line.text, "before")
             if branch.ensures:
-                condition, declarations, _ = conditions(branch.ensures, "before")
-                message = haskell_string(f"{label}: branch {index} ensures failed")
-                value = f"(if {condition} then {value} else error {message})"
+                checks, declarations, _ = conditions(branch.ensures, "before")
+                value = with_ensures(checks, index, value)
                 for declaration in reversed(declarations):
                     value = f"({declaration} in {value})"
             if direct:
@@ -679,21 +690,21 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             branch_result = f"(result, {hop})"
         ensures_definition = ""
         if branch.ensures:
-            ensures, declarations, reads_after = conditions(branch.ensures, "after")
+            checks, declarations, reads_after = conditions(branch.ensures, "after")
             actions.append(f"result <- {last_action}")
-            condition = f"ensures{index}" + "".join(
+            check = f"ensures{index}" + "".join(
                 f" {bindings[name]}" for name in bindings if name not in arguments
             )
             if reads_after or hop_snapshot:
                 state_imports.add("get")
                 actions.append("after <- get")
             if reads_after:
-                condition += " after"
+                check += " after"
             actions.extend(declarations)
-            ensures_definition = f"{condition} = {ensures}\n        "
+            ensures_definition = f"{check} = {with_ensures(checks, index, '()')}\n        "
             actions.append(
                 load_template("ensures", fragment=True).substitute(
-                    index=index, condition=condition, label=label, result=branch_result
+                    check=check, result=branch_result
                 )
             )
         elif has_nexthop:

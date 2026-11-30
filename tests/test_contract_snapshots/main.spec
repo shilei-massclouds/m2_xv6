@@ -21,4 +21,4 @@ rejects_wrong_before_value:
 rejects_wrong_after_value:
     contention_vector: zeroCV
     entry: probe.check(False, False)
-    expect_result: Err("probe.check: branch 0 ensures failed")
+    expect_result: Err("condition: now_started == expected_after")

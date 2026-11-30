@@ -1,6 +1,6 @@
 module Runtime.Result (ExpectedResult(..), runEntry, checkResult, skipEntry) where
 
-import Control.Exception (ErrorCall(..), Exception, catch, displayException, throwIO)
+import Control.Exception (ErrorCall(..), Exception, Handler(..), catch, catches, displayException, throwIO)
 import Data.List (findIndex, intercalate, isInfixOf)
 import Runtime.Contention (ContentionViolation)
 import System.Environment (lookupEnv)
@@ -25,32 +25,34 @@ withSkipReport action = action `catch` \(EntrySkipped reason) -> do
     putStrLn ("[ SKIP ] " ++ reason)
     recordResult "skip"
 
-catchContention :: IO a -> (String -> IO a) -> IO a
-catchContention action handleReport =
-    action `catch` \violation -> handleReport (displayException (violation :: ContentionViolation))
+catchDerivationError :: IO a -> (String -> IO a) -> IO a
+catchDerivationError action handleReport =
+    action `catches`
+        [ Handler (\(ErrorCall message) -> handleReport message)
+        , Handler (\violation -> handleReport (displayException (violation :: ContentionViolation)))
+        ]
+
+failWithReport :: String -> IO ()
+failWithReport report = do
+    hFlush stdout
+    hPutStrLn stderr ("\n[ ERROR ] " ++ report)
+    exitFailure
 
 runEntry :: IO () -> IO ()
-runEntry action = withSkipReport $ catchContention (action >> recordResult "0") $ \report -> do
-    hFlush stdout
-    hPutStrLn stderr ('\n' : report)
-    exitFailure
+runEntry action = withSkipReport $
+    catchDerivationError (action >> recordResult "0") failWithReport
 
 checkResult :: String -> [ExpectedResult] -> IO () -> IO ()
 checkResult entry expected action = withSkipReport $ do
-    result <- catchContention
-        ((Right <$> action) `catch` \(ErrorCall message) -> pure (Left message))
-        (pure . Left)
+    result <- catchDerivationError (Right <$> action) (pure . Left)
     case findIndex (`matches` result) expected of
         Just index -> do
             case result of
                 Right () -> putStrLn (entry ++ ": completed successfully")
                 Left message -> putStrLn (entry ++ ": received expected error: " ++ message)
             recordResult (show index)
-        Nothing -> do
-            hFlush stdout
-            hPutStrLn stderr (entry ++ ": expected " ++ intercalate " || " (map describeExpected expected)
-                ++ ", got " ++ describeActual result)
-            exitFailure
+        Nothing -> failWithReport (entry ++ ": expected " ++ intercalate " || " (map describeExpected expected)
+            ++ ", got " ++ describeActual result)
   where
     matches Ok (Right ()) = True
     matches (Err fragment) (Left message) = fragment `isInfixOf` message
