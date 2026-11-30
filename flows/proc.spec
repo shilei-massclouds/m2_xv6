@@ -27,6 +27,7 @@ start() -> ():
         let first = first_proc_flag.check_and_off()
         self.init_first(first)
         # Todo: prepare for entering userland app.
+        self.prev_priv = Privilege.User
         let tf = TrapFrame()
         ()
     ensures:
@@ -62,8 +63,6 @@ userret(tf: TrapFrame) -> TrapFrame:
     requires:
         self.state == FlowState.Running
     actions:
-        # Todo: may set tf.a0 as result
-        self.priv = Privilege.User
         tf
     ensures:
         self.state == FlowState.Running
@@ -79,8 +78,11 @@ uservec(tf: TrapFrame) -> TrapFrame:
         self.prev_priv == Privilege.User
     actions:
         self.priv = Privilege.Kernel
-        let ret_a0 = usertrap.handle(tf)
-        let ret_tf = tf.update(a0=ret_a0)
+        let a0 = usertrap.handle(tf)
+        # Todo: in prepare_return, disable local irq.
+        # Note: LocalIrq.enable()/disable() should be set/unset, Not inc/dec, which is restore/save.
+        LocalIrq.disable()
+        let ret_tf = tf.update(a0=a0)
         ret_tf
     ensures:
         self.state == FlowState.Running

@@ -5,9 +5,12 @@ import trap_abi.spec
 props:
 
 handle(tf: TrapFrame) -> Int:
+    visibility: CPUSCOPE_CV
+
     requires:
         TrapCause.decode(tf.scause) == TrapCause.CAUSE_ECALL_U
     actions:
+        LocalIrq.enable()
         syscalls.handle(tf)
     ensures:
 
