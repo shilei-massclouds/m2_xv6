@@ -1,5 +1,5 @@
 
-import ../flows/proc.spec
+import ../kernel/trap_abi.spec
 
 props:
 

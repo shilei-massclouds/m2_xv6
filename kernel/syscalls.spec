@@ -1,6 +1,6 @@
 import sys_file.spec
 import syscall_abi.spec
-import ../flows/proc.spec
+import trap_abi.spec
 
 props:
 

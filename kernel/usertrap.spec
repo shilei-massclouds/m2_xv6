@@ -1,16 +1,19 @@
+import exceptions.spec
 import syscalls.spec
+import trap_abi.spec
 
 props:
 
 handle(tf: TrapFrame) -> Int:
     requires:
-        tf.scause == CAUSE_ECALL_U
+        TrapCause.decode(tf.scause) == TrapCause.CAUSE_ECALL_U
     actions:
         syscalls.handle(tf)
     ensures:
 
     requires:
-        tf.scause == CAUSE_STORE_PAGE_FAULT || tf.scause == CAUSE_LOAD_PAGE_FAULT
+        let cause = TrapCause.decode(tf.scause)
+        cause == TrapCause.CAUSE_STORE_PAGE_FAULT || cause == TrapCause.CAUSE_LOAD_PAGE_FAULT
     actions:
         exceptions.handle(tf)
     ensures:
