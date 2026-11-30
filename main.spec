@@ -5,7 +5,7 @@ import extern/userapp.spec
 main:
     entry: bp.start()
     recursion_limit: 2
-    derivation_order: 3
+    derivation_order: 1
     flows:
         ap.start_wait: bp.start
         bp.curr_proc.start: bp.sched_loop

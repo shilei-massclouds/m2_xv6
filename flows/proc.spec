@@ -1,4 +1,5 @@
 import ../kernel/first_proc_flag.spec
+import ../kernel/usertrap.spec
 
 instance: dynamic
 
@@ -23,6 +24,7 @@ props:
     pid: Int = 0
     state: FlowState = FlowState.Creating
     priv: Privilege = Privilege.Kernel
+    prev_priv: Privilege = Privilege.Kernel
 
 start() -> ():
     requires:
@@ -63,30 +65,32 @@ kexec() -> ():
     ensures:
 
 userret(tf: TrapFrame) -> TrapFrame:
-    visibility: TASKPRIVATE_CV
+    visibility: CPUSCOPE_CV
 
     requires:
         self.state == FlowState.Running
-        self.priv == Privilege.Kernel
     actions:
         # Todo: may set tf.a0 as result
         self.priv = Privilege.User
         tf
     ensures:
         self.state == FlowState.Running
-        self.priv == Privilege.User
+        self.priv == Privilege.Kernel
+        self.prev_priv == Privilege.User
 
-uservec(tf: TrapFrame) -> ():
-    visibility: TASKPRIVATE_CV
+uservec(tf: TrapFrame) -> TrapFrame:
+    visibility: CPUSCOPE_CV
 
     requires:
         self.state == FlowState.Running
-        self.priv == Privilege.User
+        self.priv == Privilege.Kernel
+        self.prev_priv == Privilege.User
     actions:
         self.priv = Privilege.Kernel
-        # Todo: handle usertrap
-        ()
+        let ret_a0 = usertrap.handle(tf)
+        tf.a0 = ret_a0
+        # Todo: handle return-value
+        tf
     ensures:
         self.state == FlowState.Running
-        self.priv == Privilege.Kernel
     nexthop: self.userret(tf)
