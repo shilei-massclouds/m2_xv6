@@ -161,6 +161,16 @@ underscores such as `run_q` gives the record type `RunQ`.
 Each singleton field needs a constant default for entry generation. For example,
 `name: String = "initial"` and `value: Int = 0` initialize a string and an integer.
 
+Every enum provides `Type.decode(value)` in operation expressions. It takes an
+`Int` and returns a member of that enum. An unmapped code aborts the derivation
+with an error that includes the enum name and the invalid number. For
+`enum FlowState = Running | Switched`, the codes follow declaration order
+starting at `0`. To match external numbers, give each member a distinct code,
+as in `enum SyscallNr = SYS_OPEN = 15 | SYS_CLOSE = 21`.
+`SyscallNr.decode(15) == SyscallNr.SYS_OPEN` compares enum members.
+`SyscallNr.SYS_OPEN.code` returns the member's integer code for comparisons
+with raw numbers.
+
 Declare a value record with `struct` under `types` and indent its fields:
 
 ```text

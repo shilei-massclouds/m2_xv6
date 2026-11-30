@@ -1,1 +1,6 @@
 data $name = $variants deriving (Eq, Show)
+
+decode$name :: Int -> $name
+decode$name value = case toInteger value of
+$decode_cases
+    _ -> error ("$name.decode: invalid code " ++ show value)

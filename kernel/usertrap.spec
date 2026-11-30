@@ -1,3 +1,5 @@
+import syscalls.spec
+
 props:
 
 handle(tf: TrapFrame) -> Int:

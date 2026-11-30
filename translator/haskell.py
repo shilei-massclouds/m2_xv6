@@ -88,11 +88,14 @@ def haskell_string(value):
     return '"' + "".join(escaped) + '"'
 
 
-def enum_constructor(source, number, token, enums):
+def enum_value(source, number, token, enums, qualifier):
     name, variant = token["enum"], token["variant"]
-    if variant not in enums.get(name, ()):
+    members = enums.get(name, {})
+    if variant not in members:
         raise ValueError(f"{source}:{number}: unknown enum value {token[0]}")
-    return name + variant
+    if token["enum_code"]:
+        return f"({members[variant]} :: Int)"
+    return qualifier + name + variant
 
 
 def constant_expression(source, number, value, enums, qualifier=""):
@@ -103,7 +106,7 @@ def constant_expression(source, number, value, enums, qualifier=""):
                 f"{source}:{number}: expected a constant expression, got {token[0]}"
             )
         if token["enum"]:
-            pieces.append(qualifier + enum_constructor(source, number, token, enums))
+            pieces.append(enum_value(source, number, token, enums, qualifier))
         else:
             pieces.append(token[0])
     return "".join(pieces)
@@ -365,8 +368,21 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                     text = f"({text} !! ({code}))"
                     reads_state |= reads
             elif token["enum"]:
-                qualified_imports.add("Gv")
-                text = f"Gv.{enum_constructor(source, line.number, token, enums)}"
+                enum = token["enum"]
+                if token["decode"]:
+                    qualified_imports.add("Gv")
+                    if enum not in enums:
+                        fail(f"unknown enum {enum}; its definition needs a direct import")
+                    if not has_postfix("("):
+                        fail(f"expected {enum}.decode(value)")
+                    args = argument_code()
+                    if len(args) != 1:
+                        fail(f"{enum}.decode expects one argument")
+                    text = f"(Gv.decode{enum} {args[0]})"
+                else:
+                    if not token["enum_code"]:
+                        qualified_imports.add("Gv")
+                    text = enum_value(source, line.number, token, enums, "Gv.")
             elif identifier in value_records:
                 qualified_imports.add("Gv")
                 text = f"Gv.{identifier}"
@@ -504,7 +520,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             )
 
         sync_call = SYNC_CALL.fullmatch(line.text)
-        if sync_call:
+        decode_action = sync_call is not None and sync_call[2] == "decode"
+        if sync_call and not decode_action:
             primitive, method, parameters = sync_call.groups()
             sync_name = f"{primitive}.{method}"
             if sync_name == "SpinLock.release":
@@ -562,7 +579,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         value, reads_self = expression(line, line.text, self_at("gv"))
         if reads_self:
             state_imports.add("gets")
+            if decode_action:
+                return rf"gets (\gv -> {value}) >>= (pure $!)"
             return rf"gets $ \gv -> {value}"
+        if decode_action:
+            return f"pure $! {value}"
         return "pure ()" if value == "()" else f"pure ({value})"
 
     branches = []
@@ -890,14 +911,18 @@ def translate_global(source, specs):
             type_owners[name] = spec.source
         constructors.update([module, *spec.structs])
     for spec in specs.values():
-        for name, variants in spec.enums.items():
-            variants = [name + variant for variant in variants]
+        for name, members in spec.enums.items():
+            variants = [name + variant for variant in members]
             for variant in variants:
                 if variant in constructors:
                     raise ValueError(f"{spec.source}: duplicate generated constructor {variant}")
                 constructors.add(variant)
             objects.append(load_template("enum", fragment=True).substitute(
-                name=name, variants=" | ".join(variants)
+                name=name,
+                variants=" | ".join(variants),
+                decode_cases="\n".join(
+                    f"    {code} -> {name}{variant}" for variant, code in members.items()
+                ),
             ))
     for name, spec in specs.items():
         module = module_name(spec.source)

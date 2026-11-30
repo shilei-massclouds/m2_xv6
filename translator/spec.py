@@ -6,7 +6,8 @@ from pathlib import Path
 
 IDENTIFIER = r"[a-z_][A-Za-z0-9_]*"
 TYPE_NAME = r"[A-Z][A-Za-z0-9_]*"
-ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*({TYPE_NAME}(?:\s*\|\s*{TYPE_NAME})*)")
+ENUM = re.compile(rf"enum\s+({TYPE_NAME})\s*=\s*(.+)")
+ENUM_MEMBER = re.compile(rf"({TYPE_NAME})(?:\s*=\s*(-?[0-9]+))?")
 TYPE_ALIAS = re.compile(rf"type\s+({TYPE_NAME})\s*=\s*(.+)")
 STRUCT = re.compile(rf"struct\s+({TYPE_NAME}):")
 INSTANCE = re.compile(r"instance:\s*(singleton|dynamic|abstract)")
@@ -41,7 +42,7 @@ BINDING_KEYWORDS = {
 RESERVED_BINDINGS = BINDING_KEYWORDS | VALUE_NAMES | LIST_FUNCTIONS.keys()
 TOKEN = re.compile(
     QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
-    rf"|(?P<enum>{TYPE_NAME})\.(?P<variant>{TYPE_NAME})"
+    rf"|(?P<enum>{TYPE_NAME})\.(?:(?P<variant>{TYPE_NAME})(?P<enum_code>\.code\b)?|(?P<decode>decode)\b)"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
     r"|==|/=|<=|>=|&&|\|\||\+\+|(?P<assignment>=)|[-+*/<>(),\[\]]|\s+"
@@ -115,7 +116,7 @@ class ObjectSpec:
     initial_cv: tuple[list[int], list[str]] | None
     visibility: str | None
     guards: list[Line]
-    enums: dict[str, list[str]]
+    enums: dict[str, dict[str, int]]
     aliases: dict[str, SpecType]
     structs: dict[str, dict[str, Field]]
     fields: dict[str, Field]
@@ -227,6 +228,26 @@ def call_arguments(source, number, parameters):
         if not all(args):
             raise ValueError(f"{source}:{number}: empty object call argument")
     return args
+
+
+def enum_members(source, number, name, declaration):
+    members = {}
+    for part in declaration.split("|"):
+        member = ENUM_MEMBER.fullmatch(part.strip())
+        if not member:
+            raise ValueError(f"{source}:{number}: invalid member in {name}: {part.strip()!r}")
+        variant, code = member.groups()
+        if variant in members:
+            raise ValueError(f"{source}:{number}: duplicate variant in {name}: {variant}")
+        members[variant] = int(code) if code is not None else None
+    explicit = {variant: code for variant, code in members.items() if code is not None}
+    if not explicit:
+        return {variant: index for index, variant in enumerate(members)}
+    if len(explicit) != len(members):
+        raise ValueError(f"{source}:{number}: specify a code for every member of {name}")
+    if len(explicit) != len(set(explicit.values())):
+        raise ValueError(f"{source}:{number}: duplicate code in {name}")
+    return explicit
 
 
 def parse_spec(source, *, abstract=False):
@@ -362,10 +383,7 @@ def parse_spec(source, *, abstract=False):
         if name in enums or name in aliases or name in structs:
             raise ValueError(f"{source}:{line.number}: duplicate type {name}")
         if enum:
-            variants = [value.strip() for value in enum[2].split("|")]
-            if len(variants) != len(set(variants)):
-                raise ValueError(f"{source}:{line.number}: duplicate variant in {name}")
-            enums[name] = variants
+            enums[name] = enum_members(source, line.number, name, enum[2])
         elif alias:
             aliases[name] = parse_type(source, line.number, alias[2])
         else:
