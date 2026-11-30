@@ -44,7 +44,7 @@ TOKEN = re.compile(
     rf"|(?P<enum>{TYPE_NAME})\.(?P<variant>{TYPE_NAME})"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
-    r"|==|/=|<=|>=|&&|\|\||\+\+|[-+*/<>(),\[\]]|\s+"
+    r"|==|/=|<=|>=|&&|\|\||\+\+|(?P<assignment>=)|[-+*/<>(),\[\]]|\s+"
 )
 
 
@@ -190,11 +190,15 @@ def read_spec(source):
     return imports, []
 
 
-def expression_tokens(source, number, value):
+def expression_tokens(source, number, value, *, allow_assignment=False):
     offset = 0
     while offset < len(value):
         token = TOKEN.match(value, offset)
-        if not token or value.startswith("--", offset):
+        if (
+            not token
+            or value.startswith("--", offset)
+            or (token["assignment"] and not allow_assignment)
+        ):
             raise ValueError(
                 f"{source}:{number}: unsupported expression near {value[offset:]!r}"
             )

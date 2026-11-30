@@ -12,6 +12,7 @@ from .spec import (
     LIST_FUNCTIONS,
     OBJECT_CALL,
     RESERVED_BINDINGS,
+    TYPE_NAME,
     VALUE_NAMES,
     VISIBILITIES,
     Line,
@@ -26,6 +27,9 @@ from .spec import (
 
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})(?:\[(.+)\])?\s*=(?!=)\s*(.+)")
 BINDING = rf"({IDENTIFIER})\s*=(?!=)\s*(.+)"
+NAMED_ARGUMENT = re.compile(BINDING)
+RECORD_CONSTRUCTOR = re.compile(rf"({TYPE_NAME})\s*\(.*\)")
+FIELD_ACCESS = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})")
 LOCAL_BINDING = re.compile(rf"let\s+{BINDING}")
 ACTION_BINDING = re.compile(rf"(?:let\s+)?{BINDING}")
 MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
@@ -131,15 +135,18 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
 
     scope = visible_specs(spec, objects)
     enums = visible_enums(scope)
+    aliases = {alias: kind for item in scope for alias, kind in item.aliases.items()}
     own_module = module_name(spec.source)
-    imported_types = {module_name(item.source) for item in scope} | enums.keys()
-    imported_types.update(alias for item in scope for alias in item.aliases)
+    imported_types = {module_name(item.source) for item in scope} | enums.keys() | aliases.keys()
+    struct_records = {
+        name: (struct_prefix(name), members)
+        for item in scope for name, members in item.structs.items()
+    }
     value_records = {
         module_name(item.source): (item.source.stem, item.fields)
         for item in scope if item.instance == "dynamic"
     }
-    for item in scope:
-        value_records.update({name: (struct_prefix(name), fields) for name, fields in item.structs.items()})
+    value_records.update(struct_records)
     imported_types.update(value_records)
 
     local_names = {
@@ -168,6 +175,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         arg: f"{arg}'" if arg in local_names else arg for arg in operation.arguments
     }
     bindings = arguments.copy()
+    binding_types = operation.arguments.copy()
     object_field = f"Gv.{object_name}"
 
     def self_at(gv):
@@ -181,17 +189,60 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             return f"Gv.{type_name}"
         return type_name
 
-    def bind(line, name):
+    def bind(line, name, kind=None):
         if name in bindings or name in RESERVED_BINDINGS:
             raise ValueError(f"{source}:{line.number}: invalid or duplicate binding {name}")
         bindings[name] = f"{name}'" if name in local_names else name
+        if kind is not None:
+            binding_types[name] = kind
         return bindings[name]
+
+    def resolve_alias(kind):
+        seen = set()
+        while kind and kind.element is None and kind.name in aliases and kind.name not in seen:
+            seen.add(kind.name)
+            kind = aliases[kind.name]
+        return kind
+
+    def object_spec(target):
+        if target == "self":
+            return spec
+        if target in spec.imports:
+            return objects[target]
+        return None
+
+    def binding_type(value):
+        if value in bindings:
+            return binding_types.get(value)
+        constructor = RECORD_CONSTRUCTOR.fullmatch(value)
+        if constructor and constructor[1] in value_records:
+            return SpecType(constructor[1])
+        call = OBJECT_CALL.fullmatch(value)
+        if call:
+            target, method, _ = call.groups()
+            if target in bindings and method == "update":
+                return binding_types.get(target)
+            owner = object_spec(target)
+            if owner and method in owner.operations:
+                return owner.operations[method].result
+        access = FIELD_ACCESS.fullmatch(value)
+        if access:
+            target, field = access.groups()
+            if target in bindings:
+                kind = resolve_alias(binding_types.get(target))
+                _, members = value_records.get(kind.name if kind else None, (None, {}))
+            else:
+                owner = object_spec(target)
+                members = owner.fields if owner else {}
+            if field in members:
+                return members[field].kind
+        return None
 
     def expression(line, value, self_state, *, snapshot=None):
         def fail(message):
             raise ValueError(f"{source}:{line.number}: {message}")
 
-        tokens = list(expression_tokens(source, line.number, value))
+        tokens = list(expression_tokens(source, line.number, value, allow_assignment=True))
         pieces = []
         reads_state = False
         position = 0
@@ -226,17 +277,46 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 rendered.append(f"({code})")
             return rendered
 
+        def record_update(target, kind):
+            nonlocal reads_state
+            if kind is None or kind.name not in struct_records:
+                fail(f"{target}.update requires a struct value")
+            prefix, members = struct_records[kind.name]
+            parameters = take_postfix("(", ")")
+            args = call_arguments(source, line.number, parameters)
+            if not args:
+                fail(f"{target}.update requires at least one field")
+            updates = {}
+            for arg in args:
+                assignment = NAMED_ARGUMENT.fullmatch(arg)
+                if not assignment:
+                    fail(f"{target}.update expects field=value arguments")
+                field, value = assignment.groups()
+                if field not in members:
+                    fail(f"{kind.name}.update has no field {field}")
+                if field in updates:
+                    fail(f"{kind.name}.update repeats field {field}")
+                updates[field], reads = expression(line, value, self_state, snapshot=snapshot)
+                reads_state |= reads
+            qualified_imports.add("Gv")
+            rendered = ", ".join(f"Gv.{prefix}_{field} = {code}" for field, code in updates.items())
+            return f"({bindings[target]} {{ {rendered} }})"
+
         while position < len(tokens):
             token = tokens[position]
             position += 1
             text = token[0]
             field = token["field"]
             identifier = token["name"]
+            if token["assignment"]:
+                fail(f"unsupported expression near {value[token.start():]!r}")
             if field:
                 target = token["object"]
                 is_call = has_postfix("(")
-                if target in bindings and not is_call:
-                    kind = operation.arguments.get(target)
+                if target in bindings and is_call and field == "update":
+                    text = record_update(target, resolve_alias(binding_types.get(target)))
+                elif target in bindings and not is_call:
+                    kind = resolve_alias(binding_types.get(target))
                     candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
                     owners = [prefix for prefix, members in candidates if field in members]
                     if len(owners) != 1:
@@ -335,7 +415,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     def contract_binding(line, local, snapshot):
         name, value = local.groups()
         rendered, reads = contract_expression(line, value, snapshot)
-        return f"let {bind(line, name)} = {rendered}", reads
+        return f"let {bind(line, name, binding_type(value))} = {rendered}", reads
 
     def conditions(lines, snapshot):
         expressions = []
@@ -367,15 +447,19 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             if local:
                 guard, reads = contract_binding(line, local, "before")
             elif match:
-                value, pattern = (part.strip() for part in match.groups())
-                value, reads = contract_expression(line, value, "before")
+                value_text, pattern = (part.strip() for part in match.groups())
+                value, reads = contract_expression(line, value_text, "before")
                 cons = CONS_PATTERN.fullmatch(pattern)
                 just = JUST_PATTERN.fullmatch(pattern)
                 if cons:
-                    head, tail = (bind(line, variable) for variable in cons.groups())
+                    kind = resolve_alias(binding_type(value_text))
+                    head = bind(line, cons[1], kind.element if kind and kind.name == "[]" else None)
+                    tail = bind(line, cons[2], kind)
                     pattern = f"({head} : {tail})"
                 elif just:
-                    pattern = f"Just {bind(line, just[1])}"
+                    kind = resolve_alias(binding_type(value_text))
+                    element = kind.element if kind and kind.name == "Maybe" else None
+                    pattern = f"Just {bind(line, just[1], element)}"
                 elif pattern not in {"[]", "Nothing"}:
                     raise ValueError(f"{source}:{line.number}: unsupported match pattern {pattern}")
                 guard = f"{pattern} <- {value}"
@@ -445,7 +529,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             return f"Runtime.SyncPrimitives.{SYNC_PRIMITIVES[sync_name]}"
 
         call = OBJECT_CALL.fullmatch(line.text)
-        if call:
+        if call and not (call[1] in bindings and call[2] == "update"):
             target, method, parameters = call.groups()
             if target == "self":
                 target = object_name
@@ -500,6 +584,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     query_body = ""
     for index, branch in enumerate(operation.branches):
         bindings = arguments.copy()
+        binding_types = operation.arguments.copy()
         guard_bindings = any(
             LOCAL_BINDING.fullmatch(line.text) or MATCH_CONDITION.fullmatch(line.text)
             for line in branch.requires
@@ -549,7 +634,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             local = ACTION_BINDING.fullmatch(line.text)
             if local:
                 value = render_action(Line(line.number, line.indent, local[2]))
-                actions.append(f"{bind(line, local[1])} <- {value}")
+                actions.append(f"{bind(line, local[1], binding_type(local[2]))} <- {value}")
             else:
                 actions.append(f"_ <- {render_action(line)}")
         last = branch.actions[-1] if branch.actions else Line(0, 8, "()")

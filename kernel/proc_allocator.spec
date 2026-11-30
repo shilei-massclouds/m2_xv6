@@ -64,7 +64,7 @@ set_state(ref: ProcRef, old: FlowState, next: FlowState) -> ():
         proc.state == old
         (old == FlowState.Creating && next == FlowState.Runnable) || (old == FlowState.Runnable && next == FlowState.Running)
     actions:
-        self.table[ref] = Just(Proc(proc.pid, next, proc.priv))
+        self.table[ref] = Just(Proc(proc.pid, next, proc.priv, proc.prev_priv))
         ()
     ensures:
         self.get_state(ref) == next

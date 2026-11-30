@@ -88,9 +88,8 @@ uservec(tf: TrapFrame) -> TrapFrame:
     actions:
         self.priv = Privilege.Kernel
         let ret_a0 = usertrap.handle(tf)
-        tf.a0 = ret_a0
-        # Todo: handle return-value
-        tf
+        let ret_tf = tf.update(a0=ret_a0)
+        ret_tf
     ensures:
         self.state == FlowState.Running
-    nexthop: self.userret(tf)
+    nexthop: self.userret(ret_tf)

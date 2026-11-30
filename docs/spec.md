@@ -173,6 +173,10 @@ types:
 `Frame()` uses the field defaults. `Frame(3, 7)` supplies values in declaration
 order, and `tf.a0` reads a field. These records are passed as values.
 
+For any `struct` value, `tf.update(a0=3, a7=tf.a0)` returns a copy with the
+named fields replaced. The other fields and `tf` keep their original values.
+Supply at least one field, and name each declared field at most once.
+
 Place `instance: dynamic` after imports to declare a record type. For example,
 `Proc(pid, FlowState.Creating)` supplies values in field declaration order.
 When every field has a default, `Proc()` builds a record from those defaults.

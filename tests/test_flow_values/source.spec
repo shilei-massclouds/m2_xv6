@@ -2,6 +2,10 @@ types:
     struct Frame:
         a0: Int = 0
         a7: Int = 0
+    type SavedFrame = Frame
+    struct Marker:
+        a0: Int = 0
+        tag: String = "original"
 
 props:
 
@@ -18,7 +22,7 @@ finish_left(tf: Frame) -> Frame:
         tf.a0 == 0
         tf.a7 == 0
     actions:
-        Frame(19, 3)
+        tf.update(a0=19, a7=tf.a0 + 3)
     ensures:
 
 right() -> ():
@@ -42,4 +46,10 @@ check(code: Int) -> ():
         code == 22 || code == 49
     actions:
         ()
+    ensures:
+
+frame() -> SavedFrame:
+    requires:
+    actions:
+        Frame(5, 7)
     ensures:

@@ -9,3 +9,7 @@ pass_values_from_either_predecessor:
         sink.read: source.finish_left || source.finish_right
         source.check: sink.read
     expect_result: Ok
+
+update_struct_values:
+    entry: sink.check_updates()
+    expect_result: Ok
