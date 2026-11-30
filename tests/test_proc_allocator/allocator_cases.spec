@@ -26,7 +26,7 @@ reuse() -> ():
         empty == Nothing
         reused == first
         created == Just(Proc())
-        previous == Just(Proc(0, FlowState.Runnable, Privilege.Kernel))
+        previous == Just(Proc(0, FlowState.Runnable, Privilege.Kernel, Privilege.Kernel))
         current == created
         neighbor == Just(Proc())
         same_neighbor == neighbor
