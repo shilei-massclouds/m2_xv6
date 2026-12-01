@@ -38,6 +38,7 @@ MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
 CONS_PATTERN = re.compile(rf"\(\s*({IDENTIFIER})\s*:\s*({IDENTIFIER})\s*\)")
 JUST_PATTERN = re.compile(rf"Just\s*\(\s*({IDENTIFIER})\s*\)")
 SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
+LOCK_CALL = re.compile(r"(SpinLock|SleepLock)\.(acquire|release)\((.*)\)")
 GUARD_CALL = re.compile(r"([A-Z][A-Za-z0-9_]*)\(\s*self\s*\)")
 CV_CONDITION = re.compile(r"CV\s*==\s*\(" + ",".join([r"\s*(-?[0-9]+)\s*"] * 4) + r"\)")
 GUARDS = {
@@ -103,7 +104,7 @@ def enum_value(source, number, token, enums, qualifier):
 def constant_expression(source, number, value, enums, qualifier=""):
     pieces = []
     for token in expression_tokens(source, number, value):
-        if token["member"] or token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
+        if token[0] == "&" or token["member"] or token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
             raise ValueError(
                 f"{source}:{number}: expected a constant expression, got {token[0]}"
             )
@@ -384,6 +385,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             identifier = token["name"]
             if token["assignment"] or token["member"]:
                 fail(f"unsupported expression near {value[token.start():]!r}")
+            if text == "&":
+                qualified_imports.add("Data.Bits")
+                pieces.append(" Data.Bits..&. ")
+                continue
             if field:
                 target = token["object"]
                 is_call = has_postfix("(")
@@ -474,12 +479,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 text = LIST_FUNCTIONS[identifier]
                 if "." in text:
                     qualified_imports.add(text.rsplit(".", 1)[0])
-                if identifier == "elemIndex":
+                if identifier == "elemIndex" or (identifier == "replace_at" and has_postfix("(")):
                     if not has_postfix("("):
                         fail("expected elemIndex(value, list)")
                     args = argument_code()
-                    if len(args) != 2:
-                        fail("elemIndex expects two arguments")
+                    arity = 2 if identifier == "elemIndex" else 3
+                    if len(args) != arity:
+                        fail(f"{identifier} expects {arity} arguments")
                     text = "(" + " ".join([text, *args]) + ")"
             elif identifier in bindings:
                 text = bindings[identifier]
@@ -615,21 +621,44 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 expression=rendered,
             )
 
+        lock_call = LOCK_CALL.fullmatch(line.text)
+        if lock_call:
+            lock, method, parameters = lock_call.groups()
+            args = call_arguments(source, line.number, parameters)
+            if len(args) != 1:
+                raise ValueError(f"{source}:{line.number}: {lock}.{method} expects one lock target")
+            ref = args[0]
+            primitive = lock[0].lower() + lock[1:] + method.capitalize()
+            qualified_imports.add("Runtime.SyncPrimitives")
+            invocation = f"Runtime.SyncPrimitives.{primitive}"
+            if ref == "self":
+                if primitive == "spinLockRelease":
+                    invocation += "Self"
+                if dynamic:
+                    state_imports.add("gets")
+                    qualified_imports.add("Gv")
+                    return f"gets (Gv.flowTarget . Gv.activeFlow) >>= {invocation}"
+                return f"{invocation} {haskell_string(object_name)}"
+
+            kind = binding_type(ref)
+            if kind is None or kind.name not in aliases or resolve_alias(kind) != SpecType("Int"):
+                raise ValueError(f"{source}:{line.number}: {lock}.{method} needs a reference with a named Int type")
+            while aliases[kind.name].name in aliases:
+                kind = aliases[kind.name]
+            namespace = "proc" if kind.name == "ProcRef" else kind.name
+            rendered, reads_state = expression(line, ref, self_at("gv"))
+            qualified_imports.add("Gv")
+            invocation += f" (Gv.flowTarget (Gv.InstanceFlow {haskell_string(namespace)} ({rendered})))"
+            if reads_state:
+                state_imports.add("get")
+                return rf"get >>= \gv -> {invocation}"
+            return invocation
+
         sync_call = SYNC_CALL.fullmatch(line.text)
         decode_action = sync_call is not None and sync_call[2] == "decode"
         if sync_call and not decode_action:
             primitive, method, parameters = sync_call.groups()
             sync_name = f"{primitive}.{method}"
-            if sync_name == "SpinLock.release":
-                if parameters.strip() != "self":
-                    raise ValueError(f"{source}:{line.number}: expected SpinLock.release(self)")
-                qualified_imports.add("Runtime.SyncPrimitives")
-                release = "Runtime.SyncPrimitives.spinLockRelease"
-                if dynamic:
-                    state_imports.add("gets")
-                    qualified_imports.add("Gv")
-                    return f"gets (Gv.flowTarget . Gv.activeFlow) >>= {release}"
-                return f"{release} {haskell_string(object_name)}"
             if sync_name not in SYNC_PRIMITIVES:
                 raise ValueError(
                     f"{source}:{line.number}: unknown sync primitive {sync_name}"

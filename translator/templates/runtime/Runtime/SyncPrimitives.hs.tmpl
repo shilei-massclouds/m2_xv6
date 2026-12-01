@@ -1,7 +1,11 @@
 module Runtime.SyncPrimitives
     ( Guard(acquire)
     , guardSpinLock
+    , spinLockAcquire
     , spinLockRelease
+    , spinLockReleaseSelf
+    , sleepLockAcquire
+    , sleepLockRelease
     , guardSmpAtomic
     , localIrqEnable
     , localIrqDisable
@@ -12,8 +16,9 @@ module Runtime.SyncPrimitives
     ) where
 
 import Control.Monad.State.Strict (StateT, gets, modify')
-import Gv (RuntimeState, cv, setCV)
-import Runtime.Contention (ContentionVector(..), Protection(..), expose, protect, unprotect)
+import qualified Data.Map.Strict as Map
+import Gv (FlowId, RuntimeState(activeFlow, sleepLocks, spinLocks), cv, setCV)
+import Runtime.Contention (ContentionDomain, ContentionVector(..), Protection(..), expose, protect, unprotect)
 
 -- Acquiring a guard returns the action that releases it.
 newtype Guard = Guard {acquire :: StateT RuntimeState IO (StateT RuntimeState IO ())}
@@ -45,31 +50,75 @@ remoteCpusEnable = updateCV $ \current -> current
     , remoteTasks = expose (remoteTasks current)
     }
 
-spinLockRelease :: String -> StateT RuntimeState IO ()
-spinLockRelease target = updateCV (releaseSpinLock target)
+pushSpinLock :: String -> ContentionVector -> ContentionVector
+pushSpinLock target current = current
+    { localIrq = protect Global (localIrq current)
+    , localTasks = protect Global (localTasks current)
+    , remoteIrq = protect (Target target) (remoteIrq current)
+    , remoteTasks = protect (Target target) (remoteTasks current)
+    }
 
-releaseSpinLock :: String -> ContentionVector -> ContentionVector
-releaseSpinLock target current = current
+popSpinLock :: String -> ContentionVector -> ContentionVector
+popSpinLock target current = current
     { remoteIrq = unprotect protection (remoteIrq current)
     , remoteTasks = unprotect protection (remoteTasks current)
     }
   where
     protection = Target target
 
+restoreSpinLock :: String -> ContentionDomain -> ContentionVector -> ContentionVector
+restoreSpinLock target savedIrq current = (popSpinLock target current)
+    { localIrq = savedIrq
+    , localTasks = expose (localTasks current)
+    }
+
+lockBusy :: String -> String -> FlowId -> a
+lockBusy kind target owner = error (kind ++ " " ++ target ++ " is already held by " ++ show owner)
+
+lockNotOwned :: String -> String -> FlowId -> a
+lockNotOwned kind target flow = error (kind ++ " " ++ target ++ " is not held by " ++ show flow)
+
+spinLockAcquire :: String -> StateT RuntimeState IO ()
+spinLockAcquire target = modify' $ \runtime ->
+    case Map.lookup target (spinLocks runtime) of
+        Just (owner, _) -> lockBusy "SpinLock" target owner
+        Nothing ->
+            let current = cv runtime
+                updated = pushSpinLock target current
+                held = Map.insert target (activeFlow runtime, localIrq current) (spinLocks runtime)
+            in updated `seq` setCV updated (runtime {spinLocks = held})
+
+spinLockRelease :: String -> StateT RuntimeState IO ()
+spinLockRelease target = modify' $ \runtime ->
+    case Map.lookup target (spinLocks runtime) of
+        Just (owner, savedIrq) | owner == activeFlow runtime ->
+            let updated = restoreSpinLock target savedIrq (cv runtime)
+            in updated `seq` setCV updated (runtime {spinLocks = Map.delete target (spinLocks runtime)})
+        _ -> lockNotOwned "SpinLock" target (activeFlow runtime)
+
+spinLockReleaseSelf :: String -> StateT RuntimeState IO ()
+spinLockReleaseSelf target = do
+    explicit <- gets (Map.member target . spinLocks)
+    if explicit then spinLockRelease target else updateCV (popSpinLock target)
+
+sleepLockAcquire :: String -> StateT RuntimeState IO ()
+sleepLockAcquire target = modify' $ \runtime ->
+    case Map.lookup target (sleepLocks runtime) of
+        Just owner -> lockBusy "SleepLock" target owner
+        Nothing -> runtime {sleepLocks = Map.insert target (activeFlow runtime) (sleepLocks runtime)}
+
+sleepLockRelease :: String -> StateT RuntimeState IO ()
+sleepLockRelease target = modify' $ \runtime ->
+    case Map.lookup target (sleepLocks runtime) of
+        Just owner | owner == activeFlow runtime ->
+            runtime {sleepLocks = Map.delete target (sleepLocks runtime)}
+        _ -> lockNotOwned "SleepLock" target (activeFlow runtime)
+
 guardSpinLock :: String -> Guard
 guardSpinLock target = Guard $ do
     savedIrq <- gets (localIrq . cv)
-    let protection = Target target
-    updateCV $ \current -> current
-        { localIrq = protect Global (localIrq current)
-        , localTasks = protect Global (localTasks current)
-        , remoteIrq = protect protection (remoteIrq current)
-        , remoteTasks = protect protection (remoteTasks current)
-        }
-    pure $ updateCV $ \current -> (releaseSpinLock target current)
-        { localIrq = savedIrq
-        , localTasks = expose (localTasks current)
-        }
+    updateCV (pushSpinLock target)
+    pure (updateCV (restoreSpinLock target savedIrq))
 
 guardSmpAtomic :: String -> Guard
 guardSmpAtomic target = Guard $ do

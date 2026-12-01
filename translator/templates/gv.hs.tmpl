@@ -2,7 +2,7 @@
 module Gv where
 
 import qualified Data.Map.Strict as Map
-import Runtime.Contention (ContentionVector$cv_imports, zeroCV)
+import Runtime.Contention (ContentionDomain, ContentionVector$cv_imports, zeroCV)
 $proc_import
 
 data FlowId = EntryFlow | ObjectFlow String | InstanceFlow String Int deriving (Eq, Ord, Show)
@@ -22,6 +22,8 @@ data RuntimeState = RuntimeState
     { globals :: Gv
     , activeFlow :: FlowId
     , flowStates :: Map.Map FlowId FlowLocal
+    , spinLocks :: Map.Map String (FlowId, ContentionDomain)
+    , sleepLocks :: Map.Map String FlowId
     }
 
 initialGv :: Gv
@@ -32,6 +34,8 @@ initialRuntimeState = RuntimeState
     { globals = initialGv
     , activeFlow = EntryFlow
     , flowStates = Map.singleton EntryFlow (initialFlow EntryFlow)
+    , spinLocks = Map.empty
+    , sleepLocks = Map.empty
     }
 
 activeLocal :: RuntimeState -> FlowLocal

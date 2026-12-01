@@ -255,10 +255,12 @@ functions `show`, `length`, and `last`. Use `last` with a nonempty list. Use
 `replicate 64 Nothing` to initialize 64 empty slots. `elemIndex(value, xs)`
 returns the first matching zero-based index as `Maybe<Int>`. Read a slot as
 `self.FIELD[index]` and check the index bounds before reading or replacing it.
+`replace_at(index, value, xs)` returns the list with that slot replaced.
 A local binding can read a field of a dynamic record as `proc.state` when
 that field identifies one visible dynamic type.
 The supported operators are `+`, `-`, `*`, `/`, `++`, `==`, `/=`, `<`, `<=`, `>`,
-`>=`, `&&`, and `||`. Use parentheses for grouping.
+`>=`, `&&`, and `||`. Operation expressions also accept `&` for bitwise AND,
+as in `(omode & OpenFlag.O_CREATE.code) /= 0`. Use parentheses for grouping.
 
 `requires` and `ensures` can read `OBJECT.FIELD` from a directly imported
 object. All conditions in a phase read the same `Gv` snapshot. `requires`
@@ -349,13 +351,21 @@ object. On entry, each operation acquires the object guards in declaration
 order, then any guards declared by that operation in declaration order.
 
 `GuardSpinLock(self)` adds global protection to the two local components and
-protection for `self` to the two remote components. `SpinLock.release(self)`
-is an action that pops `self` from both remote stacks and increments the two
-remote counts. Both stack tops must match `self`. The guard uses the same
-unlocking logic and restores its local protections on exit.
+protection for `self` to the two remote components. It restores the local
+protections and pops the remote protections on exit.
 `GuardSmpAtomic(self)` decrements all four components and pushes target
 protection for `self` onto all four stacks. Its release pops those entries and
 increments the four components.
+
+Use `SpinLock.acquire(ref)` and `SpinLock.release(ref)` for an explicit spin
+lock, or `SleepLock.acquire(ref)` and `SleepLock.release(ref)` for an explicit
+sleep lock. A reference has a named `Int` type such as `InodeRef`. That type
+and its value identify the resource. `self` identifies the current object.
+Explicit locks retain their owning flow across method returns. Acquiring a
+held lock or releasing a lock owned by another flow aborts derivation.
+An explicit spin lock adjusts the CV as `GuardSpinLock` does. An explicit
+sleep lock tracks ownership and leaves the CV unchanged. `SpinLock.release(self)`
+also supports the preloaded remote protection used on process entry.
 
 Declare an optional `visibility` before `props` to set the default for every
 operation on an object. An operation can override it before its first `requires`.

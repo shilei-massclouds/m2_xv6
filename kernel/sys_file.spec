@@ -1,8 +1,7 @@
 import syscall_abi.spec
 import trap_abi.spec
-
-types:
-    # Todo: define Inode type
+import ../fs/file.spec
+import ../fs/inode_table.spec
 
 props:
 
@@ -11,43 +10,49 @@ open() -> Int:
 
     requires:
         let omode = current.tf.a1
-        (omode & O_CREATE) != 0
+        (omode & OpenFlag.O_CREATE.code) /= 0
     actions:
         let inode = self.create()
         let f = file.alloc(inode)
         let fd = self.alloc_fd(f)
-        SpinLock(inode).release()
+        SleepLock.release(inode)
         fd
     ensures:
 
     requires:
         let omode = current.tf.a1
-        (omode & O_CREATE) == 0
+        (omode & OpenFlag.O_CREATE.code) == 0
     actions:
         let inode = self.namei()
-        SpinLock(inode).acquire()
+        SleepLock.acquire(inode)
         let f = file.alloc(inode)
         let fd = self.alloc_fd(f)
-        SpinLock(inode).release()
+        SleepLock.release(inode)
         fd
     ensures:
 
-create() -> Inode:
+create() -> InodeRef:
+    visibility: TASKPRIVATE_CV
     requires:
     actions:
-        let inode = Inode()
+        let inode = inode_table.create()
+        SleepLock.acquire(inode)
         inode
-    ensures
+    ensures:
 
-namei() -> Inode:
+namei() -> InodeRef:
+    visibility: TASKPRIVATE_CV
     requires:
     actions:
-        let inode = Inode()
-        inode
-    ensures
+        inode_table.namei()
+    ensures:
 
-alloc_fd(f: File) -> Int:
+alloc_fd(f: FileRef) -> Int:
+    visibility: TASKPRIVATE_CV
     requires:
+        match(elemIndex(Nothing, current.ofile), Just(fd))
     actions:
-        0
-    ensures
+        current.ofile = replace_at(fd, Just(f), current.ofile)
+        fd
+    ensures:
+        current.ofile[fd] == Just(f)

@@ -46,7 +46,7 @@ TOKEN = re.compile(
     rf"|(?P<member>\.{IDENTIFIER})"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
-    r"|==|/=|<=|>=|&&|\|\||\+\+|(?P<assignment>=)|[-+*/<>(),\[\]]|\s+"
+    r"|==|/=|<=|>=|&&|\|\||\+\+|(?P<assignment>=)|[-+*/<>&(),\[\]]|\s+"
 )
 
 
@@ -149,6 +149,8 @@ def module_name(source):
         "cv",
         "activeFlow",
         "flowStates",
+        "spinLocks",
+        "sleepLocks",
         "globals",
         "current",
         "flowTarget",

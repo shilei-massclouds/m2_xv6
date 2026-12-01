@@ -1,0 +1,62 @@
+import ../../fs/file.spec
+import ../../fs/inode_table.spec
+import ../../kernel/sys_file.spec
+import ../../kernel/syscall_abi.spec
+import ../../kernel/trap_abi.spec
+
+initial_current:
+    tf: TrapFrame = TrapFrame()
+    ofile: [Maybe<FileRef>] = replicate 16 Nothing
+
+props:
+
+check_open() -> ():
+    requires:
+        inode_table.table[0] == Nothing
+    actions:
+        current.tf = current.tf.update(a1=OpenFlag.O_CREATE.code + OpenFlag.O_WRONLY.code)
+        let created = sys_file.open()
+        let inode = inode_table.namei()
+        SleepLock.acquire(inode)
+        SleepLock.release(inode)
+        current.tf = current.tf.update(a1=OpenFlag.O_RDONLY.code)
+        let existing = sys_file.open()
+        SleepLock.acquire(inode)
+        SleepLock.release(inode)
+        ()
+    ensures:
+        created == 0
+        existing == 1
+        current.ofile[created] == Just(0)
+        current.ofile[existing] == Just(1)
+        file.table[0] == Just(FileEntry(inode, 0))
+        file.table[1] == Just(FileEntry(inode, 0))
+        CV == (0, 0, 0, 0)
+
+check_spin_lock() -> ():
+    requires:
+    actions:
+        let inode = inode_table.create()
+        LocalIrq.enable()
+        SpinLock.acquire(inode)
+        self.check_held()
+        SpinLock.release(inode)
+        ()
+    ensures:
+        CV == (1, 0, 0, 0)
+
+check_held() -> ():
+    visibility: TASKPRIVATE_CV
+    requires:
+        CV == (0, -1, -1, -1)
+    actions:
+        ()
+    ensures:
+
+hold_inode() -> InodeRef:
+    requires:
+    actions:
+        let inode = inode_table.create()
+        SleepLock.acquire(inode)
+        inode
+    ensures:

@@ -1,6 +1,7 @@
 import ../kernel/first_proc_flag.spec
 import ../kernel/trap_abi.spec
 import ../kernel/usertrap.spec
+import ../fs/file.spec
 
 instance: dynamic
 
@@ -10,6 +11,7 @@ initial_cv:
 
 initial_current:
     tf: TrapFrame = TrapFrame()
+    ofile: [Maybe<FileRef>] = replicate 16 Nothing
 
 types:
     enum FlowState = Creating | Runnable | Running | BusyCheck | WFI | Switched
