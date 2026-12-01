@@ -60,3 +60,11 @@ hold_inode() -> InodeRef:
         SleepLock.acquire(inode)
         inode
     ensures:
+        CV == (0, -1, 0, -1)
+
+release_wrong_target() -> ():
+    requires:
+    actions:
+        self.hold_inode()
+        SleepLock.release(self)
+    ensures:

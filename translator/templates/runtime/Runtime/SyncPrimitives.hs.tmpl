@@ -17,7 +17,7 @@ module Runtime.SyncPrimitives
 
 import Control.Monad.State.Strict (StateT, gets, modify')
 import qualified Data.Map.Strict as Map
-import Gv (FlowId, RuntimeState(activeFlow, sleepLocks, spinLocks), cv, setCV)
+import Gv (FlowId, RuntimeState(activeFlow, spinLocks), cv, setCV)
 import Runtime.Contention (ContentionDomain, ContentionVector(..), Protection(..), expose, protect, unprotect)
 
 -- Acquiring a guard returns the action that releases it.
@@ -102,17 +102,18 @@ spinLockReleaseSelf target = do
     if explicit then spinLockRelease target else updateCV (popSpinLock target)
 
 sleepLockAcquire :: String -> StateT RuntimeState IO ()
-sleepLockAcquire target = modify' $ \runtime ->
-    case Map.lookup target (sleepLocks runtime) of
-        Just owner -> lockBusy "SleepLock" target owner
-        Nothing -> runtime {sleepLocks = Map.insert target (activeFlow runtime) (sleepLocks runtime)}
+sleepLockAcquire = updateSleepLock protect
 
 sleepLockRelease :: String -> StateT RuntimeState IO ()
-sleepLockRelease target = modify' $ \runtime ->
-    case Map.lookup target (sleepLocks runtime) of
-        Just owner | owner == activeFlow runtime ->
-            runtime {sleepLocks = Map.delete target (sleepLocks runtime)}
-        _ -> lockNotOwned "SleepLock" target (activeFlow runtime)
+sleepLockRelease = updateSleepLock unprotect
+
+updateSleepLock :: (Protection -> ContentionDomain -> ContentionDomain) -> String -> StateT RuntimeState IO ()
+updateSleepLock adjust target = updateCV $ \current -> current
+    { localTasks = adjust protection (localTasks current)
+    , remoteTasks = adjust protection (remoteTasks current)
+    }
+  where
+    protection = Target target
 
 guardSpinLock :: String -> Guard
 guardSpinLock target = Guard $ do

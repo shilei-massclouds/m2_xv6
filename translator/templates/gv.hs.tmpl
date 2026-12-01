@@ -23,7 +23,6 @@ data RuntimeState = RuntimeState
     , activeFlow :: FlowId
     , flowStates :: Map.Map FlowId FlowLocal
     , spinLocks :: Map.Map String (FlowId, ContentionDomain)
-    , sleepLocks :: Map.Map String FlowId
     }
 
 initialGv :: Gv
@@ -35,7 +34,6 @@ initialRuntimeState = RuntimeState
     , activeFlow = EntryFlow
     , flowStates = Map.singleton EntryFlow (initialFlow EntryFlow)
     , spinLocks = Map.empty
-    , sleepLocks = Map.empty
     }
 
 activeLocal :: RuntimeState -> FlowLocal

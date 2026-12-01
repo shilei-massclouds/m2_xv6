@@ -9,14 +9,18 @@ spin_lock_updates_and_restores_cv:
     entry: open_cases.check_spin_lock()
     expect_result: Ok
 
-sleep_lock_checks_owner:
+sleep_lock_release_requires_current_protection:
     entry: open_cases.hold_inode()
     flows:
         other_flow.release_inode: open_cases.hold_inode
-    expect_result: Err("SleepLock InodeRef[0] is not held by ObjectFlow \"other_flow\"")
+    expect_result: Err("cannot release Target \"InodeRef[0]\" from [Global]")
 
-sleep_lock_checks_contention:
+sleep_lock_updates_each_flow_cv:
     entry: open_cases.hold_inode()
     flows:
-        other_flow.acquire_inode: open_cases.hold_inode
-    expect_result: Err("SleepLock InodeRef[0] is already held by ObjectFlow \"open_cases\"")
+        other_flow.acquire_and_release_inode: open_cases.hold_inode
+    expect_result: Ok
+
+sleep_lock_release_checks_target:
+    entry: open_cases.release_wrong_target()
+    expect_result: Err("cannot release Target \"open_cases\" from [Target \"InodeRef[0]\",Global]")

@@ -150,7 +150,6 @@ def module_name(source):
         "activeFlow",
         "flowStates",
         "spinLocks",
-        "sleepLocks",
         "globals",
         "current",
         "flowTarget",

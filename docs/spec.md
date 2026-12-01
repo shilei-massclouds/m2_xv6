@@ -361,11 +361,15 @@ Use `SpinLock.acquire(ref)` and `SpinLock.release(ref)` for an explicit spin
 lock, or `SleepLock.acquire(ref)` and `SleepLock.release(ref)` for an explicit
 sleep lock. A reference has a named `Int` type such as `InodeRef`. That type
 and its value identify the resource. `self` identifies the current object.
-Explicit locks retain their owning flow across method returns. Acquiring a
-held lock or releasing a lock owned by another flow aborts derivation.
-An explicit spin lock adjusts the CV as `GuardSpinLock` does. An explicit
-sleep lock tracks ownership and leaves the CV unchanged. `SpinLock.release(self)`
-also supports the preloaded remote protection used on process entry.
+An explicit spin lock adjusts the CV as `GuardSpinLock` does and retains its
+owning flow across method returns. Acquiring a held spin lock or releasing one
+owned by another flow aborts derivation. `SpinLock.release(self)` also supports
+the preloaded remote protection used on process entry.
+
+`SleepLock.acquire(ref)` decrements `localTasks` and `remoteTasks` in the active
+flow's CV and pushes protection for `ref` onto both stacks. `SleepLock.release(ref)`
+requires that protection at the top of both stacks, pops it, and increments both
+components. A mismatch aborts derivation.
 
 Declare an optional `visibility` before `props` to set the default for every
 operation on an object. An operation can override it before its first `requires`.
