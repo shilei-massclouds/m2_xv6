@@ -1,15 +1,16 @@
-currentProc :: Gv -> Proc
-currentProc gv = case proc_allocator_table (proc_allocator gv) !! currentProcIndex gv of
+currentProc :: RuntimeState -> Proc
+currentProc runtime = case proc_allocator_table (proc_allocator (globals runtime)) !! currentProcIndex runtime of
     Just proc -> proc
     Nothing -> error "active process slot is empty"
 
-setCurrentProc :: Proc -> Gv -> Gv
-setCurrentProc proc gv = gv {proc_allocator = allocator {proc_allocator_table = table}}
+setCurrentProc :: Proc -> RuntimeState -> RuntimeState
+setCurrentProc proc runtime = runtime {globals = shared {proc_allocator = allocator {proc_allocator_table = table}}}
   where
-    allocator = proc_allocator gv
-    table = replaceAt (currentProcIndex gv) (Just proc) (proc_allocator_table allocator)
+    shared = globals runtime
+    allocator = proc_allocator shared
+    table = replaceAt (currentProcIndex runtime) (Just proc) (proc_allocator_table allocator)
 
-currentProcIndex :: Gv -> Int
-currentProcIndex gv = case activeFlow gv of
+currentProcIndex :: RuntimeState -> Int
+currentProcIndex runtime = case activeFlow runtime of
     InstanceFlow "proc" ref -> ref
     _ -> error "no active process"

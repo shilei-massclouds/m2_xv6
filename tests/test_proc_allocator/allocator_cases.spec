@@ -17,7 +17,7 @@ reuse() -> ():
         proc_allocator.free(0)
         let empty = proc_allocator.get(0)
         let reused = proc_allocator.alloc()
-        let current = proc_allocator.get(0)
+        let reallocated = proc_allocator.get(0)
         let same_neighbor = proc_allocator.get(1)
         ()
     ensures:
@@ -27,7 +27,7 @@ reuse() -> ():
         reused == first
         created == Just(Proc())
         previous == Just(Proc(0, FlowState.Runnable, Privilege.Kernel, Privilege.Kernel))
-        current == created
+        reallocated == created
         neighbor == Just(Proc())
         same_neighbor == neighbor
         length(proc_allocator.table) == 64

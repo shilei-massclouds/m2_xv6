@@ -1,4 +1,5 @@
 state $$ \gv ->
-    let self = $object_field gv
+    let shared' = Gv.globals gv
+        self = $object_field shared'
         updated = $expression
-    in (updated, gv {$object_field = self {$field = $field_value}})
+    in (updated, gv {Gv.globals = shared' {$object_field = self {$field = $field_value}}})

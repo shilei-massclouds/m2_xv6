@@ -1,0 +1,4 @@
+state $$ \gv ->
+    let updated = $expression
+        nextRuntime' = Gv.writeCurrent $location (\local -> local {Gv.$selector = Just updated}) gv
+    in nextRuntime' `seq` updated `seq` (updated, nextRuntime')

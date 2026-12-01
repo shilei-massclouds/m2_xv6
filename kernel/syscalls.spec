@@ -10,5 +10,5 @@ handle() -> Int:
     requires:
         SyscallNr.decode(current.tf.a7) == SyscallNr.SYS_OPEN
     actions:
-        sys_file.open(current.tf)
+        sys_file.open()
     ensures:

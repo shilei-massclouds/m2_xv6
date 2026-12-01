@@ -12,40 +12,40 @@ module Runtime.SyncPrimitives
     ) where
 
 import Control.Monad.State.Strict (StateT, gets, modify')
-import Gv (Gv, cv, setCV)
+import Gv (RuntimeState, cv, setCV)
 import Runtime.Contention (ContentionVector(..), Protection(..), expose, protect, unprotect)
 
 -- Acquiring a guard returns the action that releases it.
-newtype Guard = Guard {acquire :: StateT Gv IO (StateT Gv IO ())}
+newtype Guard = Guard {acquire :: StateT RuntimeState IO (StateT RuntimeState IO ())}
 
 -- Evaluate the vector here so invalid stack updates fail at the primitive call.
-updateCV :: (ContentionVector -> ContentionVector) -> StateT Gv IO ()
+updateCV :: (ContentionVector -> ContentionVector) -> StateT RuntimeState IO ()
 updateCV update = modify' $ \gv ->
     let updated = update (cv gv)
     in updated `seq` setCV updated gv
 
-localIrqEnable :: StateT Gv IO ()
+localIrqEnable :: StateT RuntimeState IO ()
 localIrqEnable = updateCV $ \current -> current {localIrq = expose (localIrq current)}
 
-localIrqDisable :: StateT Gv IO ()
+localIrqDisable :: StateT RuntimeState IO ()
 localIrqDisable = updateCV $ \current -> current {localIrq = protect Global (localIrq current)}
 
-preemptionEnable :: StateT Gv IO ()
+preemptionEnable :: StateT RuntimeState IO ()
 preemptionEnable = updateCV $ \current -> current {localTasks = expose (localTasks current)}
 
-preemptionDisable :: StateT Gv IO ()
+preemptionDisable :: StateT RuntimeState IO ()
 preemptionDisable = updateCV $ \current -> current {localTasks = protect Global (localTasks current)}
 
-localMultiTasksEnable :: StateT Gv IO ()
+localMultiTasksEnable :: StateT RuntimeState IO ()
 localMultiTasksEnable = preemptionEnable
 
-remoteCpusEnable :: StateT Gv IO ()
+remoteCpusEnable :: StateT RuntimeState IO ()
 remoteCpusEnable = updateCV $ \current -> current
     { remoteIrq = expose (remoteIrq current)
     , remoteTasks = expose (remoteTasks current)
     }
 
-spinLockRelease :: String -> StateT Gv IO ()
+spinLockRelease :: String -> StateT RuntimeState IO ()
 spinLockRelease target = updateCV (releaseSpinLock target)
 
 releaseSpinLock :: String -> ContentionVector -> ContentionVector

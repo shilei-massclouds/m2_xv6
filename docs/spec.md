@@ -13,7 +13,8 @@ main:
 ```
 
 `make` builds executables under `build/bin/`. Each executable starts with a fresh
-`Gv`. An entry without an `initial_cv` uses `zeroCV`. A top-level `entry:` uses
+`Gv` and fresh flow state. An entry without an `initial_cv` uses `zeroCV`.
+A top-level `entry:` uses
 `hello` as the block name. The older `contention_vector: zeroCV` line can be omitted.
 
 `entry:` starts the execution path. A `nexthop` follows a method on the same
@@ -92,7 +93,7 @@ common prefix. At the insertion point, the race chain consumes its own captured
 argument and updates the shared `Gv`. The base chain then resumes with its
 original argument and active flow identity. A suspended method also keeps its
 local bindings, entry snapshots, and active guards. Each flow uses its own CV
-and both chains enforce CV checks. The block's `expect_result` determines
+and `current` fields, and both chains enforce CV checks. The block's `expect_result` determines
 whether a reported violation is an accepted result.
 
 ## Third- and higher-order derivation
@@ -235,7 +236,7 @@ and postconditions of that branch.
 
 An `actions` section has one or more lines. Each line is a field assignment,
 an object operation call, a sync primitive call, a local binding, or a value expression. Lines
-run in order and each passes its updated `Gv` to the next. The last line supplies
+run in order and each passes its updated state to the next. The last line supplies
 the operation's result. Earlier results are discarded. The `ensures` checks run
 after the last action, using the final state.
 
@@ -281,7 +282,7 @@ In `requires` and `ensures`, a separate condition line can compare the four
 contention counts against a tuple of integer literals, as in
 `CV == (0, 0, 0, 0)`.
 
-## Global state and contention
+## Global and flow-local state
 
 Each singleton object reachable from `main.spec` through imports contributes one
 direct field to `Gv`, the global state. For example, `bp.spec` and `obj0.spec` contribute
@@ -300,11 +301,32 @@ initial_cv:
 The first row gives the counts in `localIrq`, `localTasks`, `remoteIrq`,
 `remoteTasks` order. The second row gives one initial protection for each domain.
 Use `Global` for global protection, `self` for protection of the current
-instance, and `Nothing` for an empty stack. An entry or flow dependency targeting
-an object with `initial_cv` activates that flow. The first activation loads the
-initial CV and later activations reuse the saved CV. Ordinary method calls and
-`nexthop` use the currently active CV. Each Proc instance has its own CV, which
-is discarded when its slot is freed.
+instance, and `Nothing` for an empty stack.
+
+Declare private state for a flow with `initial_current` before `props`.
+
+```text
+initial_current:
+    tf: TrapFrame = TrapFrame()
+```
+
+An entry or flow dependency targeting an object with `initial_cv` or
+`initial_current` activates that flow. First activation loads its initial CV
+and private values. Later activations resume both. Ordinary calls and `nexthop`
+use the active flow. Interleaved flows with different `FlowId`s each keep their
+private state and share the same `Gv`. Each Proc instance has its own flow state,
+which is discarded when its slot is freed.
+
+Use `current.tf` to read the value and `current.tf.a0` to read a member. An
+assignment such as `current.tf = current.tf.update(a0=3)` writes the new value
+to the active flow and yields that value. In `requires` and `ensures`, these
+reads use the snapshots before and after the actions, respectively. A local
+binding such as `let tf = current.tf` follows the usual snapshot rules.
+
+Omit `initial_current` for an empty set of private fields. A read or write of
+a field that the active flow lacks aborts derivation and reports the source
+location, field, and flow. A field name must be declared somewhere in the
+project and have the same type in all its declarations.
 
 The process allocator owns a 64-slot `[Maybe<Proc>]`. `ProcRef` is the slot
 index used by the run queue, `bp.curr_proc`, and `init_proc.ref`. Boot registers
@@ -312,7 +334,7 @@ the first allocation as `init_proc` and puts it on the run queue. The allocator
 keeps that slot occupied. Callers must remove all queue and CPU references
 before freeing any other slot. An index may be reused by a later allocation.
 
-`Gv.cv` starts as `(0,0,0,0)` in local IRQ, local tasks, remote IRQ, and remote
+The default CV starts as `(0,0,0,0)` in local IRQ, local tasks, remote IRQ, and remote
 tasks order. Each component starts with one global protection, which covers
 every object in that domain. A target protection covers the named object.
 Actions may call `LocalIrq.enable()`, `LocalIrq.disable()`, `Preemption.enable()`,

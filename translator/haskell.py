@@ -26,10 +26,12 @@ from .spec import (
 )
 
 ASSIGNMENT = re.compile(rf"self\.({IDENTIFIER})(?:\[(.+)\])?\s*=(?!=)\s*(.+)")
+CURRENT_ASSIGNMENT = re.compile(rf"current\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 BINDING = rf"({IDENTIFIER})\s*=(?!=)\s*(.+)"
 NAMED_ARGUMENT = re.compile(BINDING)
 RECORD_CONSTRUCTOR = re.compile(rf"({TYPE_NAME})\s*\(.*\)")
 FIELD_ACCESS = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})")
+CURRENT_ACCESS = re.compile(rf"current\.{IDENTIFIER}(?:\.{IDENTIFIER})*")
 LOCAL_BINDING = re.compile(rf"let\s+{BINDING}")
 ACTION_BINDING = re.compile(rf"(?:let\s+)?{BINDING}")
 MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
@@ -101,7 +103,7 @@ def enum_value(source, number, token, enums, qualifier):
 def constant_expression(source, number, value, enums, qualifier=""):
     pieces = []
     for token in expression_tokens(source, number, value):
-        if token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
+        if token["member"] or token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
             raise ValueError(
                 f"{source}:{number}: expected a constant expression, got {token[0]}"
             )
@@ -116,7 +118,41 @@ def struct_prefix(name):
     return name[0].lower() + name[1:]
 
 
-def render_operation(spec, operation, state_imports, qualified_imports, objects):
+def current_schema(objects):
+    fields = {}
+    for spec in objects.values():
+        for name, field in (spec.initial_current or {}).items():
+            other = fields.setdefault(name, field)
+            if other.kind != field.kind:
+                raise ValueError(f"{field.source}:{field.number}: conflicting type for current.{name}")
+    return fields
+
+
+def current_initializer(field, scope, enums):
+    records = {
+        name: members for item in scope for name, members in item.structs.items()
+    }
+    records.update({
+        module_name(item.source): item.fields for item in scope if item.instance == "dynamic"
+    })
+
+    def render(value):
+        constructor = RECORD_CONSTRUCTOR.fullmatch(value)
+        if constructor and constructor[1] in records:
+            name = constructor[1]
+            args = call_arguments(field.source, field.number, value[value.index("(") + 1:-1])
+            members = records[name]
+            if not args and members and all(member.default is not None for member in members.values()):
+                return "default" + name
+            if len(args) != len(members):
+                raise ValueError(f"{field.source}:{field.number}: {name} expects {len(members)} fields")
+            return " ".join([name, *(f"({render(arg)})" for arg in args)])
+        return constant_expression(field.source, field.number, value, enums)
+
+    return render(field.default)
+
+
+def render_operation(spec, operation, state_imports, qualified_imports, objects, current_fields):
     source = operation.source
     fields = spec.fields
     object_name = spec.source.stem
@@ -184,7 +220,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     def self_at(gv):
         if active_proc:
             return f"(Gv.currentProc {gv})"
-        return "receiver" if dynamic else f"({object_field} {gv})"
+        return "receiver" if dynamic else f"({object_field} (Gv.globals {gv}))"
 
     def type_reference(type_name):
         if type_name != own_module and type_name in imported_types:
@@ -217,6 +253,14 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
     def binding_type(value):
         if value in bindings:
             return binding_types.get(value)
+        if CURRENT_ACCESS.fullmatch(value):
+            _, field, *members = value.split(".")
+            declaration = current_fields.get(field)
+            for member in members:
+                kind = resolve_alias(declaration.kind) if declaration else None
+                _, fields = value_records.get(kind.name if kind else None, (None, {}))
+                declaration = fields.get(member)
+            return declaration.kind if declaration else None
         constructor = RECORD_CONSTRUCTOR.fullmatch(value)
         if constructor and constructor[1] in value_records:
             return SpecType(constructor[1])
@@ -240,6 +284,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             if field in members:
                 return members[field].kind
         return None
+
+    def current_location(line, field):
+        return f'{haskell_string(f"{source}:{line.number}")} {haskell_string(field)} Gv.current_{field}'
 
     def expression(line, value, self_state, *, snapshot=None):
         def fail(message):
@@ -280,7 +327,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 rendered.append(f"({code})")
             return rendered
 
-        def record_update(target, kind):
+        def record_update(target, kind, receiver):
             nonlocal reads_state
             if kind is None or kind.name not in struct_records:
                 fail(f"{target}.update requires a struct value")
@@ -303,7 +350,31 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                 reads_state |= reads
             qualified_imports.add("Gv")
             rendered = ", ".join(f"Gv.{prefix}_{field} = {code}" for field, code in updates.items())
-            return f"({bindings[target]} {{ {rendered} }})"
+            return f"({receiver} {{ {rendered} }})"
+
+        def current_expression(field):
+            nonlocal position, reads_state
+            name = "current." + field
+            if field not in current_fields:
+                fail(f"unknown field {name}")
+            qualified_imports.add("Gv")
+            reads_state = True
+            code = f"(Gv.readCurrent {current_location(line, field)} {snapshot or 'gv'})"
+            kind = resolve_alias(current_fields[field].kind)
+            while position < len(tokens) and tokens[position]["member"]:
+                member = tokens[position][0][1:]
+                position += 1
+                if member == "update" and has_postfix("("):
+                    return record_update(name, kind, code)
+                prefix, fields = value_records.get(kind.name, (None, {}))
+                if member not in fields:
+                    fail(f"{name} has no visible field {member}")
+                code = f"(Gv.{prefix}_{member} {code})"
+                name += "." + member
+                kind = resolve_alias(fields[member].kind)
+            if has_postfix("("):
+                fail(f"{name} is a value")
+            return code
 
         while position < len(tokens):
             token = tokens[position]
@@ -311,13 +382,15 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             text = token[0]
             field = token["field"]
             identifier = token["name"]
-            if token["assignment"]:
+            if token["assignment"] or token["member"]:
                 fail(f"unsupported expression near {value[token.start():]!r}")
             if field:
                 target = token["object"]
                 is_call = has_postfix("(")
-                if target in bindings and is_call and field == "update":
-                    text = record_update(target, resolve_alias(binding_types.get(target)))
+                if target == "current":
+                    text = current_expression(field)
+                elif target in bindings and is_call and field == "update":
+                    text = record_update(target, resolve_alias(binding_types.get(target)), bindings[target])
                 elif target in bindings and not is_call:
                     kind = resolve_alias(binding_types.get(target))
                     candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
@@ -354,7 +427,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
                         if token["object"] == "self":
                             owner = self_state
                         elif snapshot is not None:
-                            owner = f"(Gv.{target} {snapshot})"
+                            owner = f"(Gv.{target} (Gv.globals {snapshot}))"
                         else:
                             fail(f"{text} is only allowed in a snapshot expression")
                         text = f"(Gv.{target}_{field} {owner})"
@@ -500,6 +573,18 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         return ", ".join(guards), reads_state
 
     def render_action(line):
+        current_assignment = CURRENT_ASSIGNMENT.fullmatch(line.text)
+        if current_assignment:
+            field, value = current_assignment.groups()
+            if field not in current_fields:
+                raise ValueError(f"{source}:{line.number}: unknown field current.{field}")
+            rendered, _ = expression(line, value, self_at("gv"))
+            state_imports.add("state")
+            qualified_imports.add("Gv")
+            return load_template("current-assignment", fragment=True).substitute(
+                expression=rendered, location=current_location(line, field), selector=f"current_{field}",
+            )
+
         assignment = ASSIGNMENT.fullmatch(line.text)
         if assignment:
             if dynamic and not active_proc:
@@ -574,23 +659,22 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             method_signature = objects[target].operations.get(method)
             if method_signature is None or len(args) != len(method_signature.arguments):
                 raise ValueError(f"{source}:{line.number}: {target}.{method} does not match the call")
-            rendered_args = [expression(line, arg, "self" if active_proc or not dynamic else "receiver") for arg in args]
+            rendered_args = [expression(line, arg, self_at("gv")) for arg in args]
             invocation = " ".join(
                 [
                     f"{target}_{method}" if target == object_name else f"{target_module}.{target}_{method}",
                     *(f"({arg})" for arg, _ in rendered_args),
                 ]
             )
-            if any(reads_self for _, reads_self in rendered_args):
-                state_imports.add("gets")
-                getter = "Gv.currentProc" if active_proc else object_field
-                return rf"gets {getter} >>= \self -> {invocation}"
+            if any(reads_state for _, reads_state in rendered_args):
+                state_imports.add("get")
+                return rf"get >>= \gv -> {invocation}"
             return invocation
 
-        value, reads_self = expression(line, line.text, self_at("gv"))
-        if reads_self:
+        value, reads_state = expression(line, line.text, self_at("gv"))
+        if reads_state:
             state_imports.add("gets")
-            if decode_action:
+            if decode_action or CURRENT_ACCESS.fullmatch(line.text):
                 return rf"gets (\gv -> {value}) >>= (pure $!)"
             return rf"gets $ \gv -> {value}"
         if decode_action:
@@ -743,7 +827,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
             name=query_name,
             signature=" -> ".join([
                 *(kind.render(type_reference) for kind in operation.arguments.values()),
-                "Gv",
+                "RuntimeState",
                 operation.result.render(type_reference),
             ]),
             binding=" ".join([query_name, *arguments.values(), "before"]),
@@ -766,7 +850,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         argument_types.insert(0, own_module)
         binding_args.insert(0, "receiver")
     result_type = operation.result.render(type_reference)
-    public_signature = " -> ".join([*argument_types, f"StateT Gv IO {result_type}"])
+    public_signature = " -> ".join([*argument_types, f"StateT RuntimeState IO {result_type}"])
     binding_args = "".join(f" {arg}" for arg in binding_args)
     exports = f"{name}, {query_name}" if operation.query else name
     wrapper = ""
@@ -778,7 +862,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects)
         prefix = f" {action_hook} hops"
         signature = " -> ".join([
             "OperationHooks.ActionHook", "HopHandlers", *argument_types,
-            f"StateT Gv IO ({result_type}, Maybe OperationHooks.FlowStep)",
+            f"StateT RuntimeState IO ({result_type}, Maybe OperationHooks.FlowStep)",
         ])
         invocation = f"fst <$> {implementation} OperationHooks.noActionHook (followHops id){binding_args}"
     elif has_boundaries:
@@ -864,8 +948,9 @@ def translate(spec, objects=None):
         )
     state_imports = {"StateT"}
     qualified_imports = set()
+    current_fields = current_schema(objects)
     rendered = [
-        render_operation(spec, operation, state_imports, qualified_imports, objects)
+        render_operation(spec, operation, state_imports, qualified_imports, objects, current_fields)
         for operation in spec.operations.values()
     ]
     scope = visible_specs(spec, objects)
@@ -908,12 +993,15 @@ def translate_global(source, specs):
         )
 
     objects = []
-    globals_fields = [("activeFlow", "FlowId"), ("flowCVs", "Map.Map FlowId ContentionVector")]
+    globals_fields = []
     initial_objects = []
-    flow_initializers = []
+    cv_initializers = []
+    current_initializers = []
+    current_fields = current_schema(specs)
     cv_imports = set()
-    type_owners = {name: source for name in ("Gv", "ContentionVector", "FlowId")}
-    constructors = {"Gv", "EntryFlow", "ObjectFlow", "InstanceFlow"}
+    runtime_types = ("Gv", "ContentionVector", "FlowId", "FlowLocal", "Current", "RuntimeState")
+    type_owners = dict.fromkeys(runtime_types, source)
+    constructors = set(runtime_types) | {"EntryFlow", "ObjectFlow", "InstanceFlow"}
     for spec in specs.values():
         module = module_name(spec.source)
         for name in [module, *spec.enums, *spec.aliases, *spec.structs]:
@@ -937,19 +1025,19 @@ def translate_global(source, specs):
             ))
     for name, spec in specs.items():
         module = module_name(spec.source)
+        flow_name = haskell_string(name)
+        pattern = (f"InstanceFlow {flow_name} _" if spec.instance == "dynamic"
+                   else f"ObjectFlow {flow_name}")
         if spec.initial_cv is not None:
             levels, protections = spec.initial_cv
             cv_imports.add("initialCV")
             if "Global" in protections or "self" in protections:
                 cv_imports.add("Protection(..)")
-            flow_name = haskell_string(name)
-            pattern = (f"InstanceFlow {flow_name} _" if spec.instance == "dynamic"
-                       else f"ObjectFlow {flow_name}")
             receiver = f"flow@({pattern})" if "self" in protections else f"({pattern})"
             stack_items = {"Global": "Just Global", "self": "Just (Target (flowTarget flow))", "Nothing": "Nothing"}
             counts = ", ".join(map(str, levels))
             stacks = ", ".join(stack_items[protection] for protection in protections)
-            flow_initializers.append(f"initialFlowCV {receiver} = initialCV ({counts}) ({stacks})\n")
+            cv_initializers.append(f"initialFlowCV {receiver} = initialCV ({counts}) ({stacks})\n")
         scope = visible_specs(spec, specs)
         enums = visible_enums(scope)
         visible_sources = {item.source for item in scope}
@@ -963,6 +1051,14 @@ def translate_global(source, specs):
                     f"{spec.source}: type {type_name} needs a direct import"
                 )
             return type_name
+
+        if spec.initial_current:
+            values = []
+            for field_name, field in spec.initial_current.items():
+                field.kind.render(resolve)
+                value = current_initializer(field, scope, enums)
+                values.append(f"current_{field_name} = Just ({value})")
+            current_initializers.append(f"initialCurrent ({pattern}) = emptyCurrent {{{', '.join(values)}}}\n")
 
         for alias, kind in spec.aliases.items():
             objects.append(load_template("type-alias", fragment=True).substitute(
@@ -1003,17 +1099,29 @@ def translate_global(source, specs):
                 ))
             continue
         globals_fields.append((name, module))
-        initial_objects.append(f"    , {name} = {initializer}")
+        initial_objects.append((name, initializer))
     has_proc_state = {"proc", "proc_allocator"} <= specs.keys()
+
+    def initialize(name, assignments):
+        if not assignments:
+            return name
+        fields = "\n    , ".join(f"{key} = {value}" for key, value in assignments)
+        return f"{name}\n    {{ {fields}\n    }}"
+
     return load_template("gv").substitute(
         sources=", ".join(
             relpath(spec.source, source.parent) for spec in specs.values()
         ),
         objects="\n\n".join(objects),
         cv_imports="".join(f", {item}" for item in sorted(cv_imports)),
-        flow_initializers="".join(flow_initializers),
+        cv_initializers="".join(cv_initializers),
+        current_initializers="".join(current_initializers),
+        current_record=record("Current", [
+            (f"current_{name}", f"Maybe ({field.kind.render(str)})") for name, field in current_fields.items()
+        ], "Show"),
+        empty_current=initialize("Current", [(f"current_{name}", "Nothing") for name in current_fields]),
         global_record=record("Gv", globals_fields, "Show"),
-        initial_objects="\n".join(initial_objects),
+        initial_objects=initialize("Gv", initial_objects),
         proc_import="import Runtime.List (replaceAt)\n" if has_proc_state else "",
         proc_state="\n" + load_template("proc-state").template if has_proc_state else "",
     )

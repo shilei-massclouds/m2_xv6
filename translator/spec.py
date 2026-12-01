@@ -37,12 +37,13 @@ LIST_FUNCTIONS = {
 BINDING_KEYWORDS = {
     "case", "class", "data", "default", "deriving", "do", "else", "if", "import",
     "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype",
-    "of", "then", "type", "where", "self", "match", "_",
+    "of", "then", "type", "where", "self", "current", "match", "_",
 }
 RESERVED_BINDINGS = BINDING_KEYWORDS | VALUE_NAMES | LIST_FUNCTIONS.keys()
 TOKEN = re.compile(
     QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
     rf"|(?P<enum>{TYPE_NAME})\.(?:(?P<variant>{TYPE_NAME})(?P<enum_code>\.code\b)?|(?P<decode>decode)\b)"
+    rf"|(?P<member>\.{IDENTIFIER})"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
     r"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
     r"|==|/=|<=|>=|&&|\|\||\+\+|(?P<assignment>=)|[-+*/<>(),\[\]]|\s+"
@@ -114,6 +115,7 @@ class ObjectSpec:
     imports: dict[str, Path]
     instance: str
     initial_cv: tuple[list[int], list[str]] | None
+    initial_current: dict[str, Field] | None
     visibility: str | None
     guards: list[Line]
     enums: dict[str, dict[str, int]]
@@ -122,6 +124,10 @@ class ObjectSpec:
     fields: dict[str, Field]
     operations: dict[str, Operation]
     parent: Path | None
+
+    @property
+    def declares_flow(self):
+        return self.initial_cv is not None or self.initial_current is not None
 
 
 def parse_type(source, number, text):
@@ -142,12 +148,14 @@ def module_name(source):
     if source.stem in {
         "cv",
         "activeFlow",
-        "flowCVs",
+        "flowStates",
+        "globals",
+        "current",
         "flowTarget",
         "initialFlowCV",
         "setCV",
         "activateFlow",
-        "forgetProcCV",
+        "forgetProcFlow",
         "gv",
         "main",
         "initialGv",
@@ -156,7 +164,7 @@ def module_name(source):
     }:
         raise ValueError(f"{source}: reserved object name {source.stem}")
     name = "".join(part[0].upper() + part[1:] for part in source.stem.split("_") if part)
-    if name in {"Gv", "Main", "OperationHooks"}:
+    if name in {"Gv", "Main", "OperationHooks", "RuntimeState", "FlowLocal", "Current"}:
         raise ValueError(f"{source}: reserved generated name {name}")
     return name
 
@@ -341,7 +349,7 @@ def parse_spec(source, *, abstract=False):
         raise ValueError(f"{source}: use extends to reference an abstract specification")
     if parent and instance != "singleton":
         raise ValueError(f"{source}: only a singleton specification can extend an abstract specification")
-    object_visibility, object_sections = metadata(0, {"guards", "types", "initial_cv"})
+    object_visibility, object_sections = metadata(0, {"guards", "types", "initial_cv", "initial_current"})
     if abstract and (object_visibility is not None or object_sections):
         raise ValueError(f"{source}: an abstract specification can declare only imports, props, and methods")
     initial_cv = None
@@ -369,6 +377,15 @@ def parse_spec(source, *, abstract=False):
         if name in fields:
             raise ValueError(f"{source}:{line.number}: duplicate field {name}")
         fields[name] = Field(parse_type(source, line.number, type_name), default, line.number, source)
+
+    initial_current = None
+    if "initial_current" in object_sections:
+        initial_current = {}
+        for row in object_sections["initial_current"]:
+            add_field(initial_current, row)
+        for name, field in initial_current.items():
+            if field.default is None:
+                raise ValueError(f"{source}:{field.number}: missing initial value for current.{name}")
 
     type_lines = iter(object_sections.get("types", []))
     line = next(type_lines, None)
@@ -462,6 +479,7 @@ def parse_spec(source, *, abstract=False):
         imports,
         instance,
         initial_cv,
+        initial_current,
         object_visibility,
         object_sections.get("guards", []),
         enums,

@@ -11,18 +11,57 @@ $objects
 
 $global_record
 
-initialGv :: Gv
-initialGv = Gv
-    { activeFlow = EntryFlow
-    , flowCVs = Map.singleton EntryFlow zeroCV
-$initial_objects
+$current_record
+
+data FlowLocal = FlowLocal
+    { flowCV :: ContentionVector
+    , flowCurrent :: Current
     }
 
-cv :: Gv -> ContentionVector
-cv gv = flowCVs gv Map.! activeFlow gv
+data RuntimeState = RuntimeState
+    { globals :: Gv
+    , activeFlow :: FlowId
+    , flowStates :: Map.Map FlowId FlowLocal
+    }
 
-setCV :: ContentionVector -> Gv -> Gv
-setCV value gv = gv {flowCVs = Map.insert (activeFlow gv) value (flowCVs gv)}
+initialGv :: Gv
+initialGv = $initial_objects
+
+initialRuntimeState :: RuntimeState
+initialRuntimeState = RuntimeState
+    { globals = initialGv
+    , activeFlow = EntryFlow
+    , flowStates = Map.singleton EntryFlow (initialFlow EntryFlow)
+    }
+
+activeLocal :: RuntimeState -> FlowLocal
+activeLocal runtime = flowStates runtime Map.! activeFlow runtime
+
+updateActiveLocal :: (FlowLocal -> FlowLocal) -> RuntimeState -> RuntimeState
+updateActiveLocal update runtime = runtime
+    {flowStates = Map.insert (activeFlow runtime) (update (activeLocal runtime)) (flowStates runtime)}
+
+cv :: RuntimeState -> ContentionVector
+cv = flowCV . activeLocal
+
+setCV :: ContentionVector -> RuntimeState -> RuntimeState
+setCV value = updateActiveLocal (\local -> local {flowCV = value})
+
+missingCurrent :: String -> String -> RuntimeState -> a
+missingCurrent site name runtime =
+    error (site ++ ": current." ++ name ++ " is unavailable in " ++ show (activeFlow runtime))
+
+readCurrent :: String -> String -> (Current -> Maybe a) -> RuntimeState -> a
+readCurrent site name select runtime =
+    case select (flowCurrent (activeLocal runtime)) of
+        Just value -> value
+        Nothing -> missingCurrent site name runtime
+
+writeCurrent :: String -> String -> (Current -> Maybe a) -> (Current -> Current) -> RuntimeState -> RuntimeState
+writeCurrent site name select update runtime =
+    case select (flowCurrent (activeLocal runtime)) of
+        Just _ -> updateActiveLocal (\local -> local {flowCurrent = update (flowCurrent local)}) runtime
+        Nothing -> missingCurrent site name runtime
 
 flowTarget :: FlowId -> String
 flowTarget (ObjectFlow name) = name
@@ -30,18 +69,27 @@ flowTarget (InstanceFlow name ref) = name ++ "[" ++ show ref ++ "]"
 flowTarget EntryFlow = error "the default entry flow has no self protection target"
 
 initialFlowCV :: FlowId -> ContentionVector
-${flow_initializers}initialFlowCV _ = zeroCV
+${cv_initializers}initialFlowCV _ = zeroCV
 
-activateFlow :: FlowId -> Gv -> Gv
-activateFlow flow gv = gv
+emptyCurrent :: Current
+emptyCurrent = $empty_current
+
+initialCurrent :: FlowId -> Current
+${current_initializers}initialCurrent _ = emptyCurrent
+
+initialFlow :: FlowId -> FlowLocal
+initialFlow flow = FlowLocal (initialFlowCV flow) (initialCurrent flow)
+
+activateFlow :: FlowId -> RuntimeState -> RuntimeState
+activateFlow flow runtime = runtime
     { activeFlow = flow
-    , flowCVs = Map.alter (Just . maybe (initialFlowCV flow) id) flow (flowCVs gv)
+    , flowStates = Map.alter (Just . maybe (initialFlow flow) id) flow (flowStates runtime)
     }
 
-forgetProcCV :: Int -> Gv -> Gv
-forgetProcCV ref gv
-    | activeFlow gv == flow = error "cannot free the active process"
-    | otherwise = gv {flowCVs = Map.delete flow (flowCVs gv)}
+forgetProcFlow :: Int -> RuntimeState -> RuntimeState
+forgetProcFlow ref runtime
+    | activeFlow runtime == flow = error "cannot free the active process"
+    | otherwise = runtime {flowStates = Map.delete flow (flowStates runtime)}
   where
     flow = InstanceFlow "proc" ref
 $proc_state

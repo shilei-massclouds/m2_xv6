@@ -84,7 +84,8 @@ uservec() -> ():
         # Todo: in prepare_return, disable local irq.
         # Note: LocalIrq.enable()/disable() should be set/unset, Not inc/dec, which is restore/save.
         LocalIrq.disable()
-        current.tf.update(a0=a0)
+        current.tf = current.tf.update(a0=a0)
+        ()
     ensures:
         self.state == FlowState.Running
     nexthop: self.userret()

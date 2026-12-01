@@ -1,5 +1,5 @@
 do
-    current <- gets (Gv.${cpu}_curr_proc . Gv.$cpu)
+    current <- gets (Gv.${cpu}_curr_proc . Gv.$cpu . Gv.globals)
     case current of
         Nothing -> pure Nothing
         Just procRef -> ${step}do

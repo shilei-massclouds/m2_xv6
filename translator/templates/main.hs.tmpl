@@ -5,4 +5,4 @@ import Gv ($gv_imports)
 ${qualified_gv_import}${flow_import}import Runtime.Result ($result_imports)
 
 main :: IO ()
-main = $run_entry $$ ${void_call}evalStateT $entry initialGv$where
+main = $run_entry $$ ${void_call}evalStateT $entry initialRuntimeState$where

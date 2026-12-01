@@ -130,7 +130,7 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
         bool(enums),
         operation.has_nexthop,
         has_action_boundaries(operation),
-        flow_name=target if spec.initial_cv is not None else None,
+        flow_name=target if spec.declares_flow else None,
     )
 
 
@@ -552,7 +552,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         operation_imports=operation_imports,
         entry=entry,
         where=where,
-        gv_imports="FlowId(..), initialGv" if selects_flow else "initialGv",
+        gv_imports="FlowId(..), initialRuntimeState" if selects_flow else "initialRuntimeState",
         state_imports=", gets" if selects_proc else "",
         qualified_gv_import="import qualified Gv\n" if uses_enums or selects_proc else "",
         flow_import=f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "",

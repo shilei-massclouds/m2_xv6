@@ -9,12 +9,12 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State.Strict (StateT, gets, modify')
 import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import Gv (FlowId, Gv, activeFlow, activateFlow, cv, flowTarget)
+import Gv (FlowId, RuntimeState, activeFlow, activateFlow, cv, flowTarget)
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
 import Runtime.Result (skipEntry)
 import Runtime.SyncPrimitives (Guard, acquire)
 
-enter :: String -> String -> Visibility -> [Guard] -> [String] -> StateT Gv IO [StateT Gv IO ()]
+enter :: String -> String -> Visibility -> [Guard] -> [String] -> StateT RuntimeState IO [StateT RuntimeState IO ()]
 enter object name visibility guards protectedBy = do
     releases <- mapM acquire guards
     current <- gets cv
@@ -24,47 +24,47 @@ enter object name visibility guards protectedBy = do
             ((name ++ " entering ..") : formatCVRows current visibility)
     pure releases
 
-exit :: String -> [StateT Gv IO ()] -> StateT Gv IO ()
+exit :: String -> [StateT RuntimeState IO ()] -> StateT RuntimeState IO ()
 exit name releases = do
     sequence_ (reverse releases)
     liftIO $ putStrLn (name ++ " exited!")
 
-withOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT Gv IO a -> StateT Gv IO a
+withOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT RuntimeState IO a -> StateT RuntimeState IO a
 withOperation object operation = runOperation (object ++ "." ++ operation) object
 
-withFlowOperation :: String -> String -> Visibility -> (String -> [Guard]) -> [String] -> StateT Gv IO a -> StateT Gv IO a
+withFlowOperation :: String -> String -> Visibility -> (String -> [Guard]) -> [String] -> StateT RuntimeState IO a -> StateT RuntimeState IO a
 withFlowOperation object operation visibility guards protectedBy action = do
     target <- gets (flowTarget . activeFlow)
     runOperation (object ++ "." ++ operation) target visibility (guards target) protectedBy action
 
-runOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT Gv IO a -> StateT Gv IO a
+runOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT RuntimeState IO a -> StateT RuntimeState IO a
 runOperation name target visibility guards protectedBy action = do
     releases <- enter target name visibility guards protectedBy
     result <- action
     exit name releases
     pure result
 
-selectFlow :: FlowId -> StateT Gv IO ()
+selectFlow :: FlowId -> StateT RuntimeState IO ()
 selectFlow = modify' . activateFlow
 
-type ActionHook = Int -> Int -> StateT Gv IO ()
+type ActionHook = Int -> Int -> StateT RuntimeState IO ()
 
 noActionHook :: ActionHook
 noActionHook _ _ = pure ()
 
 data FlowStep
-    = FlowStep String (ActionHook -> StateT Gv IO (Maybe FlowStep))
+    = FlowStep String (ActionHook -> StateT RuntimeState IO (Maybe FlowStep))
     | FlowFork (Maybe FlowStep) (Maybe FlowStep)
-    | FlowChoice (StateT Gv IO (Maybe FlowStep))
+    | FlowChoice (StateT RuntimeState IO (Maybe FlowStep))
 
 type Visits = Map.Map String Integer
 
-advance :: Integer -> Visits -> String -> (ActionHook -> StateT Gv IO (Maybe FlowStep))
-        -> StateT Gv IO (Visits, Maybe FlowStep)
+advance :: Integer -> Visits -> String -> (ActionHook -> StateT RuntimeState IO (Maybe FlowStep))
+        -> StateT RuntimeState IO (Visits, Maybe FlowStep)
 advance limit visits name action = advanceWith limit visits name (action noActionHook)
 
-advanceWith :: Integer -> Visits -> String -> StateT Gv IO (Maybe FlowStep)
-        -> StateT Gv IO (Visits, Maybe FlowStep)
+advanceWith :: Integer -> Visits -> String -> StateT RuntimeState IO (Maybe FlowStep)
+        -> StateT RuntimeState IO (Visits, Maybe FlowStep)
 advanceWith limit visits name action
     | count >= limit =
         error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
@@ -74,7 +74,7 @@ advanceWith limit visits name action
   where
     count = Map.findWithDefault 0 name visits
 
-runFrom :: Integer -> Visits -> Maybe FlowStep -> StateT Gv IO ()
+runFrom :: Integer -> Visits -> Maybe FlowStep -> StateT RuntimeState IO ()
 runFrom _ _ Nothing = pure ()
 runFrom limit visits (Just (FlowStep name action)) = do
     (updated, next) <- advance limit visits name action
@@ -82,18 +82,18 @@ runFrom limit visits (Just (FlowStep name action)) = do
 runFrom limit visits (Just (FlowChoice choose)) = choose >>= runFrom limit visits
 runFrom _ _ (Just (FlowFork _ _)) = error "unexpected fork in flow"
 
-runFlow :: Integer -> FlowStep -> StateT Gv IO ()
+runFlow :: Integer -> FlowStep -> StateT RuntimeState IO ()
 runFlow limit = runFrom limit Map.empty . Just
 
-runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT Gv IO ()
+runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT RuntimeState IO ()
 runInterleaved limit insertionPoint occurrence =
     interleave limit insertionPoint occurrence Nothing
 
-runInterleavedActions :: Integer -> String -> Integer -> (Int, Int) -> FlowStep -> StateT Gv IO ()
+runInterleavedActions :: Integer -> String -> Integer -> (Int, Int) -> FlowStep -> StateT RuntimeState IO ()
 runInterleavedActions limit insertionPoint occurrence boundary =
     interleave limit insertionPoint occurrence (Just boundary)
 
-interleave :: Integer -> String -> Integer -> Maybe (Int, Int) -> FlowStep -> StateT Gv IO ()
+interleave :: Integer -> String -> Integer -> Maybe (Int, Int) -> FlowStep -> StateT RuntimeState IO ()
 interleave limit insertionPoint occurrence boundary =
     runSplice limit insertionPoint occurrence boundary insertRace
   where
@@ -106,7 +106,7 @@ interleave limit insertionPoint occurrence boundary =
                 runRaceChain limit raceVisits race name
                 runFrom limit baseVisits base
 
-runRaceChain :: Integer -> Visits -> (FlowId, Maybe FlowStep) -> String -> StateT Gv IO ()
+runRaceChain :: Integer -> Visits -> (FlowId, Maybe FlowStep) -> String -> StateT RuntimeState IO ()
 runRaceChain limit raceVisits (raceOrigin, raceStep) name = do
     baseFlow <- gets activeFlow
     reportRace name
@@ -116,8 +116,8 @@ runRaceChain limit raceVisits (raceOrigin, raceStep) name = do
     reportResume name
 
 runSplice :: Integer -> String -> Integer -> Maybe (Int, Int)
-          -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT Gv IO ())
-          -> FlowStep -> StateT Gv IO ()
+          -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT RuntimeState IO ())
+          -> FlowStep -> StateT RuntimeState IO ()
 runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty "" . Just
   where
     prefix _ _ Nothing = skipped insertionPoint "common prefix ended before the fork"
@@ -161,14 +161,14 @@ runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty
             then runFrom limit updated next
             else skipped point "base chain did not reach the planned action boundary"
 
-resolveStep :: Maybe FlowStep -> StateT Gv IO (Maybe FlowStep)
+resolveStep :: Maybe FlowStep -> StateT RuntimeState IO (Maybe FlowStep)
 resolveStep (Just (FlowChoice choose)) = choose >>= resolveStep
 resolveStep step = pure step
 
 type RaceBatch = (Maybe (String, Integer), Integer)
 
 runScheduled :: Integer -> String -> Integer -> Integer -> String -> [RaceBatch]
-             -> FlowStep -> StateT Gv IO ()
+             -> FlowStep -> StateT RuntimeState IO ()
 runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
     runSplice limit insertionPoint occurrence Nothing (runBatch prefixLength schedule Map.empty)
   where
@@ -223,11 +223,11 @@ runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
                 findLater raceVisits race updated offsets' (Just name) rest batch remaining
             _ -> error "unexpected fork in base chain"
 
-reportRace :: String -> StateT Gv IO ()
+reportRace :: String -> StateT RuntimeState IO ()
 reportRace name = liftIO $ putStrLn ("[ RACE ] after " ++ name)
 
-reportResume :: String -> StateT Gv IO ()
+reportResume :: String -> StateT RuntimeState IO ()
 reportResume name = liftIO $ putStrLn ("[ RESUME ] after " ++ name)
 
-skipped :: String -> String -> StateT Gv IO ()
+skipped :: String -> String -> StateT RuntimeState IO ()
 skipped point reason = liftIO (skipEntry point reason)
