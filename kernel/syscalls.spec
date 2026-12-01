@@ -4,11 +4,11 @@ import trap_abi.spec
 
 props:
 
-handle(tf: TrapFrame) -> Int:
+handle() -> Int:
     visibility: TASKPRIVATE_CV
 
     requires:
-        SyscallNr.decode(tf.a7) == SyscallNr.SYS_OPEN
+        SyscallNr.decode(current.tf.a7) == SyscallNr.SYS_OPEN
     actions:
-        sys_file.open(tf)
+        sys_file.open(current.tf)
     ensures:

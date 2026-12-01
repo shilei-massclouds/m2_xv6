@@ -3,15 +3,15 @@ import trap_abi.spec
 
 props:
 
-handle(tf: TrapFrame) -> Int:
+handle() -> Int:
     requires:
-        TrapCause.decode(tf.scause) == TrapCause.CAUSE_STORE_PAGE_FAULT
+        TrapCause.decode(current.tf.scause) == TrapCause.CAUSE_STORE_PAGE_FAULT
     actions:
-        page_fault.handle_store(tf)
+        page_fault.handle_store()
     ensures:
 
     requires:
-        TrapCause.decode(tf.scause) == TrapCause.CAUSE_LOAD_PAGE_FAULT
+        TrapCause.decode(current.tf.scause) == TrapCause.CAUSE_LOAD_PAGE_FAULT
     actions:
-        page_fault.handle_load(tf)
+        page_fault.handle_load()
     ensures:

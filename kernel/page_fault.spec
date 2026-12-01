@@ -2,16 +2,16 @@ import trap_abi.spec
 
 props:
 
-handle_store(tf: TrapFrame) -> Int:
+handle_store() -> Int:
     requires:
-        TrapCause.decode(tf.scause) == TrapCause.CAUSE_STORE_PAGE_FAULT
+        TrapCause.decode(current.tf.scause) == TrapCause.CAUSE_STORE_PAGE_FAULT
     actions:
         0
     ensures:
 
-handle_load(tf: TrapFrame) -> Int:
+handle_load() -> Int:
     requires:
-        TrapCause.decode(tf.scause) == TrapCause.CAUSE_LOAD_PAGE_FAULT
+        TrapCause.decode(current.tf.scause) == TrapCause.CAUSE_LOAD_PAGE_FAULT
     actions:
         0
     ensures:

@@ -8,6 +8,9 @@ initial_cv:
     (0, 0, 0, 0)
     (Global, Global, self, self)
 
+initial_current:
+    tf: TrapFrame = TrapFrame()
+
 types:
     enum FlowState = Creating | Runnable | Running | BusyCheck | WFI | Switched
     enum Privilege = Kernel | User
@@ -28,10 +31,9 @@ start() -> ():
         self.init_first(first)
         # Todo: prepare for entering userland app.
         self.prev_priv = Privilege.User
-        let tf = TrapFrame()
         ()
     ensures:
-    nexthop: self.userret(tf)
+    nexthop: self.userret()
 
 init_first(first: Bool) -> ():
     visibility: TASKPRIVATE_CV
@@ -57,19 +59,19 @@ kexec() -> ():
         ()
     ensures:
 
-userret(tf: TrapFrame) -> TrapFrame:
+userret() -> ():
     visibility: CPUSCOPE_CV
 
     requires:
         self.state == FlowState.Running
     actions:
-        tf
+        ()
     ensures:
         self.state == FlowState.Running
         self.priv == Privilege.Kernel
         self.prev_priv == Privilege.User
 
-uservec(tf: TrapFrame) -> TrapFrame:
+uservec() -> ():
     visibility: CPUSCOPE_CV
 
     requires:
@@ -78,12 +80,11 @@ uservec(tf: TrapFrame) -> TrapFrame:
         self.prev_priv == Privilege.User
     actions:
         self.priv = Privilege.Kernel
-        let a0 = usertrap.handle(tf)
+        let a0 = usertrap.handle()
         # Todo: in prepare_return, disable local irq.
         # Note: LocalIrq.enable()/disable() should be set/unset, Not inc/dec, which is restore/save.
         LocalIrq.disable()
-        let ret_tf = tf.update(a0=a0)
-        ret_tf
+        current.tf.update(a0=a0)
     ensures:
         self.state == FlowState.Running
-    nexthop: self.userret(ret_tf)
+    nexthop: self.userret()
