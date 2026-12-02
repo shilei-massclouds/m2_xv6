@@ -17,6 +17,9 @@ main:
 A top-level `entry:` uses
 `hello` as the block name. The older `contention_vector: zeroCV` line can be omitted.
 
+`make run` uses the root `main.spec`. Use `make run ORIGIN=origins/file/write`
+to run `origins/file/write/main.spec` with build output under `build/origins/file/write/`.
+
 `entry:` starts the execution path. A `nexthop` follows a method on the same
 object. Each row `A: B` in the optional `flows:` section specifies a cross-object
 dependency. Refer to methods of directly imported objects. The program for
@@ -25,6 +28,13 @@ return value to the single parameter of `A`. A `()` result can also continue
 to a zero-argument method. The root takes the arguments from `entry:`.
 Use `A: B || C` to generate a path from each predecessor. Both predecessor
 results must match `A`'s signature. Rows can refer to parents declared later.
+
+Use `A: B, C` to run `A` after both `B` and `C` have completed. A first-order
+entry can declare one such join for single-operation flows that start at the
+same fork. Each worker takes no arguments and returns `()`. The join takes no
+arguments. The translator generates an executable for each ordering of the
+workers. Each executable runs the fork once and passes the same `Gv` through
+all workers before running the join once.
 
 Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
 by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`

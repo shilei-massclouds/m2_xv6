@@ -22,3 +22,10 @@ alloc(inode: InodeRef) -> FileRef:
         ref
     ensures:
         self.table[ref] == Just(FileEntry(inode, 0))
+
+write() -> ():
+    requires:
+    actions:
+        # TODO: Define the write arguments and update the file state.
+        ()
+    ensures:

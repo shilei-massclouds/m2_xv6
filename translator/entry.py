@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import groupby, permutations
 from json import loads
 from textwrap import indent
 
@@ -159,15 +159,17 @@ def resolve_flow_call(source, number, label, imports, objects):
     )
 
 
-def flow_paths(source, flows, indentation, root, invocation, imports, objects):
+def flow_paths(source, flows, indentation, root, invocation, imports, objects, derivation_order):
     calls = {root: invocation}
     dependencies = {}
+    joins = []
     for line in flows:
         flow = FLOW.fullmatch(line.text)
         if line.indent != indentation or not flow:
             raise ValueError(f"{source}:{line.number}: expected a flow dependency A: B")
-        child, parents = flow.groups()
-        parents = [parent.strip() for parent in parents.split("||")]
+        child, predecessors = flow.groups()
+        joined = "," in predecessors
+        parents = [parent.strip() for parent in predecessors.split("," if joined else "||")]
         if not all(re.fullmatch(FLOW_METHOD, parent) for parent in parents):
             raise ValueError(f"{source}:{line.number}: expected method names as flow predecessors")
         if len(set(parents)) != len(parents):
@@ -176,7 +178,61 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects):
             raise ValueError(f"{source}:{line.number}: duplicate dependency or entry for {child}")
         calls[child] = resolve_flow_call(source, line.number, child, imports, objects)
         dependencies[child] = parents, line.number
+        if joined:
+            joins.append(child)
 
+    if joins:
+        join = joins[0]
+        _, number = dependencies[join]
+        if len(joins) != 1 or derivation_order != 1:
+            raise ValueError(f"{source}:{number}: expected one flow join in a first-order entry")
+        return joined_flow_paths(source, root, imports, objects, calls, dependencies, join)
+    return tree_flow_paths(source, root, imports, objects, calls, dependencies)
+
+
+def joined_flow_paths(source, root, imports, objects, calls, dependencies, join):
+    workers, number = dependencies[join]
+    if any(worker == join or worker not in dependencies for worker in workers):
+        raise ValueError(f"{source}:{number}: join predecessors must be flow entries")
+    first, *others = workers
+    fork_parents, _ = dependencies[first]
+    if len(fork_parents) != 1 or any(dependencies[worker][0] != fork_parents for worker in others):
+        raise ValueError(f"{source}:{number}: join predecessors must start at the same fork")
+    worker_set = set(workers)
+    if any(worker_set.intersection(parents) for child, (parents, _) in dependencies.items() if child != join):
+        raise ValueError(f"{source}:{number}: joined flows must lead directly to the join")
+    fork_owner = fork_parents[0].rsplit(".", 1)[0]
+    join_owner = join.rsplit(".", 1)[0]
+    worker_owners = {worker.rsplit(".", 1)[0] for worker in workers}
+    if len(worker_owners) != len(workers) or worker_owners.intersection({fork_owner, join_owner}):
+        raise ValueError(f"{source}:{number}: each joined flow must use a separate worker object")
+    for worker in workers:
+        call = calls[worker]
+        if call.has_nexthop or call.current_proc_cpu or call.parameter_types or call.result != SpecType("()"):
+            raise ValueError(f"{source}:{number}: joined flow {worker} must be a single () -> () operation")
+    if calls[join].parameter_types or calls[join].current_proc_cpu:
+        raise ValueError(f"{source}:{number}: flow join {join} must be a zero-argument object operation")
+
+    # Plan the shared prefix and continuation through one representative worker.
+    tree_calls = {name: call for name, call in calls.items() if name not in others}
+    tree_dependencies = {name: edge for name, edge in dependencies.items() if name not in others}
+    tree_dependencies[join] = [first], number
+    paths = tree_flow_paths(source, root, imports, objects, tree_calls, tree_dependencies)
+    programs = []
+    for leaf, path in paths:
+        for index, segment in enumerate(path):
+            if segment.call.label == first:
+                for order in permutations(workers):
+                    steps = tuple(FlowSegment(calls[name], calls[name]) for name in order)
+                    schedule = "_then_".join(name.replace(".", "_") for name in order)
+                    programs.append((f"{leaf}__{schedule}", path[:index] + steps + path[index + 1:]))
+                break
+        else:
+            programs.append((leaf, path))
+    return programs
+
+
+def tree_flow_paths(source, root, imports, objects, calls, dependencies):
     reachable = {}
     for start, call in calls.items():
         prefix, method = start.rsplit(".", 1)
@@ -319,7 +375,7 @@ def entry_programs(source, lines, imports, objects):
                 raise ValueError(f"{source}:{header.number}: flows needs at least one declaration")
 
         paths = flow_paths(
-            source, flows, indentation + 4, invocation.label, invocation, imports, objects
+            source, flows, indentation + 4, invocation.label, invocation, imports, objects, derivation_order
         )
         for leaf, path in paths:
             program_name = name

@@ -1,8 +1,9 @@
 .PHONY: all run test test-suite clean
 .DEFAULT_GOAL := all
 
-ENTRY_SPEC ?= main.spec
-BUILD_DIR ?= build
+ORIGIN_DIR := $(patsubst ./%,%,$(patsubst %/,%,$(strip $(ORIGIN))))
+ENTRY_SPEC ?= $(if $(ORIGIN_DIR),$(ORIGIN_DIR)/)main.spec
+BUILD_DIR ?= build$(if $(ORIGIN_DIR),/$(ORIGIN_DIR))
 TRANSLATOR := translator/translate.py
 TRANSLATOR_SOURCES := $(wildcard translator/*.py)
 RUN_PROGRAMS := translator/run_programs.py
