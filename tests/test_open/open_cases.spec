@@ -30,8 +30,8 @@ check_open() -> ():
         existing == 1
         current.ofile[created] == Just(0)
         current.ofile[existing] == Just(1)
-        file_table.table[0] == Just(File(inode, 0, ""))
-        file_table.table[1] == Just(File(inode, 0, ""))
+        file_table.table[0] == Just(File(inode, 0))
+        file_table.table[1] == Just(File(inode, 0))
         CV == (0, 0, 0, 0)
 
 check_inode_allocation() -> ():
@@ -51,6 +51,25 @@ check_inode_allocation() -> ():
         next == 2
         length(inode_table.table) == 100
         CV == (0, 0, 0, 0)
+
+check_file_content() -> ():
+    requires:
+    actions:
+        let inode = inode_table.create()
+        let first = file_table.alloc(inode)
+        let second = file_table.alloc(inode)
+        file_table[first].write("hello")
+        file_table[second].write("HE")
+        let content = file_table[first].read()
+        let suffix = inode_table[inode].read(2)
+        let eof = inode_table[inode].read(5)
+        ()
+    ensures:
+        content == "HEllo"
+        suffix == "llo"
+        eof == ""
+        file_table.table[first] == Just(File(inode, 5))
+        file_table.table[second] == Just(File(inode, 2))
 
 check_spin_lock() -> ():
     requires:

@@ -7,18 +7,18 @@ stored_in: file_table.table
 props:
     inode: InodeRef
     offset: Int
-    content: String = ""
 
 write(text: String) -> ():
     requires:
+        let offset = self.offset
     actions:
-        self.content = self.content ++ text
-        self.offset = self.offset + length(text)
+        inode_table[self.inode].write(offset, text)
+        self.offset = offset + length(text)
         ()
     ensures:
 
 read() -> String:
     requires:
     actions:
-        self.content
+        inode_table[self.inode].read(0)
     ensures:

@@ -28,7 +28,7 @@ VISIBILITIES = {
 STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
-VALUE_NAMES = {"show", "length", "last", "replicate", "True", "False", "Nothing", "Just"}
+VALUE_NAMES = {"show", "length", "last", "replicate", "take", "drop", "True", "False", "Nothing", "Just"}
 LIST_FUNCTIONS = {
     "elemIndex": "Data.List.elemIndex",
     "index_of": "Data.List.elemIndex",

@@ -1,3 +1,4 @@
+import ../../../fs/file.spec
 import ../../../fs/file_table.spec
 import ../../../fs/inode_table.spec
 
@@ -18,8 +19,10 @@ start() -> FileRef:
 check() -> ():
     requires:
         match(self.shared_file, Just(ref))
+        match(inode_table.default_inode, Just(inode))
     actions:
         let content = file_table[ref].read()
         ()
     ensures:
         content == "hellohello"
+        file_table.table[ref] == Just(File(inode, 10))
