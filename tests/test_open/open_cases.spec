@@ -1,4 +1,5 @@
 import ../../fs/file.spec
+import ../../fs/file_table.spec
 import ../../fs/inode_table.spec
 import ../../kernel/sys_file.spec
 import ../../kernel/syscall_abi.spec
@@ -29,8 +30,8 @@ check_open() -> ():
         existing == 1
         current.ofile[created] == Just(0)
         current.ofile[existing] == Just(1)
-        file.table[0] == Just(FileEntry(inode, 0))
-        file.table[1] == Just(FileEntry(inode, 0))
+        file_table.table[0] == Just(File(inode, 0))
+        file_table.table[1] == Just(File(inode, 0))
         CV == (0, 0, 0, 0)
 
 check_spin_lock() -> ():

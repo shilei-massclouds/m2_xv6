@@ -1,6 +1,6 @@
 import syscall_abi.spec
 import trap_abi.spec
-import ../fs/file.spec
+import ../fs/file_table.spec
 import ../fs/inode_table.spec
 
 props:
@@ -13,7 +13,7 @@ open() -> Int:
         (omode & OpenFlag.O_CREATE.code) /= 0
     actions:
         let inode = self.create()
-        let f = file.alloc(inode)
+        let f = file_table.alloc(inode)
         let fd = self.alloc_fd(f)
         SleepLock.release(inode)
         fd
@@ -25,7 +25,7 @@ open() -> Int:
     actions:
         let inode = self.namei()
         SleepLock.acquire(inode)
-        let f = file.alloc(inode)
+        let f = file_table.alloc(inode)
         let fd = self.alloc_fd(f)
         SleepLock.release(inode)
         fd

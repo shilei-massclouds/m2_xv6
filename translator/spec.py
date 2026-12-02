@@ -15,6 +15,7 @@ DECLARATION = re.compile(rf"({IDENTIFIER}):\s*(.+)")
 FIELD_DECLARATION = re.compile(rf"({IDENTIFIER}):\s*([^=]+?)(?:\s*=\s*(.+))?")
 IMPORT = re.compile(r"import\s+([A-Za-z0-9_./-]+\.spec)")
 EXTENDS = re.compile(r"extends\s+([A-Za-z0-9_./-]+\.spec)")
+STORED_IN = re.compile(rf"stored_in:\s*({IDENTIFIER})\.({IDENTIFIER})")
 OPERATION = re.compile(rf"(?:(query)\s+)?({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
@@ -124,6 +125,7 @@ class ObjectSpec:
     fields: dict[str, Field]
     operations: dict[str, Operation]
     parent: Path | None
+    stored_in: tuple[str, str] | None
 
     @property
     def declares_flow(self):
@@ -350,7 +352,15 @@ def parse_spec(source, *, abstract=False):
         raise ValueError(f"{source}: use extends to reference an abstract specification")
     if parent and instance != "singleton":
         raise ValueError(f"{source}: only a singleton specification can extend an abstract specification")
+    stored_in = None
+    if index < len(lines) and lines[index].text.startswith("stored_in:"):
+        declaration, number = take(0, STORED_IN, "stored_in: object.field")
+        stored_in = declaration.groups()
+        if instance != "dynamic" or stored_in[0] not in imports:
+            raise ValueError(f"{source}:{number}: stored_in requires a dynamic instance and a direct table import")
     object_visibility, object_sections = metadata(0, {"guards", "types", "initial_cv", "initial_current"})
+    if stored_in and {"initial_cv", "initial_current"}.intersection(object_sections):
+        raise ValueError(f"{source}: stored instances use the caller's flow state")
     if abstract and (object_visibility is not None or object_sections):
         raise ValueError(f"{source}: an abstract specification can declare only imports, props, and methods")
     initial_cv = None
@@ -457,6 +467,8 @@ def parse_spec(source, *, abstract=False):
             branches.append(branch(query))
         if instance == "dynamic" and query:
             raise ValueError(f"{source}:{number}: dynamic methods do not support query")
+        if stored_in and any(arm.nexthop for arm in branches):
+            raise ValueError(f"{source}:{number}: stored instance operations cannot declare a nexthop")
         operations[name] = Operation(
             source, name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,
@@ -489,6 +501,7 @@ def parse_spec(source, *, abstract=False):
         fields,
         operations,
         parent.source if parent else None,
+        stored_in,
     )
 
 
@@ -508,6 +521,12 @@ def load_objects(imports):
         objects[source.stem] = spec
         pending.extend(spec.imports.values())
     for spec in objects.values():
+        if spec.stored_in:
+            owner, field = spec.stored_in
+            table = objects[owner]
+            expected = SpecType("[]", SpecType("Maybe", SpecType(module_name(spec.source))))
+            if table.instance != "singleton" or field not in table.fields or table.fields[field].kind != expected:
+                raise ValueError(f"{spec.source}: stored_in needs a singleton {owner}.{field} of type {expected.render(str)}")
         for operation in spec.operations.values():
             for line in operation.protected_by:
                 if line.text not in objects:

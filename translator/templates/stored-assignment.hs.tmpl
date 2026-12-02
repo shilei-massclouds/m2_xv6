@@ -1,0 +1,8 @@
+state $$ \gv ->
+    let shared' = Gv.globals gv
+        owner' = $owner shared'
+        self = receiverAt receiverIndex gv
+        updated = $expression
+        receiver' = self {$field = $field_value}
+        table' = Runtime.List.replaceAt receiverIndex (Just receiver') ($table owner')
+    in self `seq` (updated, gv {Gv.globals = shared' {$owner = owner' {$table = table'}}})

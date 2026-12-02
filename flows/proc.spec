@@ -1,7 +1,7 @@
 import ../kernel/first_proc_flag.spec
 import ../kernel/trap_abi.spec
 import ../kernel/usertrap.spec
-import ../fs/file.spec
+import ../fs/file_table.spec
 
 instance: dynamic
 

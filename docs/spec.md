@@ -206,6 +206,13 @@ the active slot through `self` and write field assignments back to that slot. Th
 `instance: singleton` creates a field in `Gv` and supports operations on that
 instance.
 
+Use `stored_in: file_table.table` on a dynamic `File` to store its instances in
+a singleton's `[Maybe<File>]` field. Import `file_table.spec` to call an instance
+method such as `file_table[ref].write()`. The index selects the allocated slot,
+and `self` reads and updates that instance. Indexed calls require the table
+object to store a single dynamic type. An empty or out-of-bounds slot aborts
+derivation. The operation uses the caller's flow state and CV.
+
 Put imports before the rest of a specification. Resolve relative paths from
 the importing file. A cross-object call needs the target in the object's imports.
 The file stem supplies the object name, so `import data/obj0.spec` makes `obj0`

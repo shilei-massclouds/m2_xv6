@@ -1,11 +1,17 @@
+import ../../../fs/file_table.spec
+import ../../../fs/inode_table.spec
+
 initial_current:
 
 props:
+    shared_file: Maybe<FileRef> = Nothing
 
 start() -> ():
     requires:
     actions:
-        # TODO: Set up the shared file for both workers.
+        let inode = inode_table.create()
+        let ref = file_table.alloc(inode)
+        self.shared_file = Just(ref)
         ()
     ensures:
 

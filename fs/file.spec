@@ -1,27 +1,12 @@
-
 import inode_table.spec
+import file_table.spec
 
-types:
-    type FileRef = Int
-
-    struct FileEntry:
-        inode: InodeRef
-        offset: Int
-
-guards:
-    GuardSpinLock(self)
+instance: dynamic
+stored_in: file_table.table
 
 props:
-    table: [Maybe<FileEntry>] = replicate 100 Nothing
-
-alloc(inode: InodeRef) -> FileRef:
-    requires:
-        match(elemIndex(Nothing, self.table), Just(ref))
-    actions:
-        self.table[ref] = Just(FileEntry(inode, 0))
-        ref
-    ensures:
-        self.table[ref] == Just(FileEntry(inode, 0))
+    inode: InodeRef
+    offset: Int
 
 write() -> ():
     requires:

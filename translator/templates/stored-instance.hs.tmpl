@@ -1,0 +1,4 @@
+receiverAt :: Int -> RuntimeState -> $type
+receiverAt index runtime
+    | index >= 0, Just receiver : _ <- drop index ($table ($owner (Gv.globals runtime))) = receiver
+    | otherwise = error ($name ++ "[" ++ show index ++ "]: no allocated instance")

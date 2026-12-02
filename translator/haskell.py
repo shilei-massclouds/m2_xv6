@@ -32,6 +32,7 @@ NAMED_ARGUMENT = re.compile(BINDING)
 RECORD_CONSTRUCTOR = re.compile(rf"({TYPE_NAME})\s*\(.*\)")
 FIELD_ACCESS = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})")
 CURRENT_ACCESS = re.compile(rf"current\.{IDENTIFIER}(?:\.{IDENTIFIER})*")
+STORED_CALL = re.compile(rf"({IDENTIFIER})\[(.+)\]\.({IDENTIFIER})\((.*)\)")
 LOCAL_BINDING = re.compile(rf"let\s+{BINDING}")
 ACTION_BINDING = re.compile(rf"(?:let\s+)?{BINDING}")
 MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
@@ -160,11 +161,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     label = f"{object_name}.{operation.name}"
     name = f"{object_name}_{operation.name}"
     dynamic = spec.instance == "dynamic"
-    active_proc = dynamic and object_name == "proc"
+    stored = spec.stored_in
+    active_proc = dynamic and object_name == "proc" and not stored
+    instance_target = f'({haskell_string(object_name + "[")} ++ show receiverIndex ++ "]")'
     visibility = operation.visibility or spec.visibility or "FULLSCOPE_CV"
     qualified_imports.add("Runtime.Contention")
     guards = []
-    guard_target = "target" if dynamic else haskell_string(object_name)
+    guard_target = instance_target if stored else "target" if dynamic else haskell_string(object_name)
     for line in [*spec.guards, *operation.guards]:
         call = GUARD_CALL.fullmatch(line.text)
         if not call or call[1] not in GUARDS:
@@ -206,6 +209,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     }
     if dynamic:
         local_names.add("receiver")
+    if stored:
+        local_names.add("receiverIndex")
     local_names.update(
         f"{prefix}{index}"
         for index in range(len(operation.branches))
@@ -219,6 +224,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     object_field = f"Gv.{object_name}"
 
     def self_at(gv):
+        if stored:
+            return f"(receiverAt receiverIndex {gv})"
         if active_proc:
             return f"(Gv.currentProc {gv})"
         return "receiver" if dynamic else f"({object_field} (Gv.globals {gv}))"
@@ -245,11 +252,17 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         return kind
 
     def object_spec(target):
-        if target == "self":
+        if target in {"self", object_name}:
             return spec
         if target in spec.imports:
             return objects[target]
         return None
+
+    def stored_receivers(table):
+        return [
+            item for item in objects.values()
+            if item.stored_in and item.stored_in[0] == table.source.stem
+        ]
 
     def binding_type(value):
         if value in bindings:
@@ -265,8 +278,15 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         constructor = RECORD_CONSTRUCTOR.fullmatch(value)
         if constructor and constructor[1] in value_records:
             return SpecType(constructor[1])
+        stored_call = STORED_CALL.fullmatch(value)
         call = OBJECT_CALL.fullmatch(value)
-        if call:
+        if stored_call:
+            target, _, method, _ = stored_call.groups()
+            table = object_spec(target)
+            receivers = stored_receivers(table) if table else []
+            if len(receivers) == 1 and method in receivers[0].operations:
+                return receivers[0].operations[method].result
+        elif call:
             target, method, _ = call.groups()
             if target in bindings and method == "update":
                 return binding_types.get(target)
@@ -436,7 +456,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                         else:
                             fail(f"{text} is only allowed in a snapshot expression")
                         text = f"(Gv.{target}_{field} {owner})"
-                    reads_state |= target_spec.instance == "singleton" or active_proc
+                    reads_state |= target_spec.instance == "singleton" or active_proc or bool(stored)
                 qualified_imports.add("Gv")
                 if has_postfix("["):
                     index = take_postfix("[", "]").strip()
@@ -593,7 +613,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
 
         assignment = ASSIGNMENT.fullmatch(line.text)
         if assignment:
-            if dynamic and not active_proc:
+            if dynamic and not (active_proc or stored):
                 raise ValueError(f"{source}:{line.number}: dynamic methods can only read self")
             field, index, value = assignment.groups()
             if field not in fields:
@@ -614,6 +634,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                         index=position, expression=rendered,
                     )
                 field_value = f"Runtime.List.replaceAt ({position}) updated ({selector} self)"
+            if stored:
+                qualified_imports.add("Runtime.List")
+                owner, table = stored
+                return load_template("stored-assignment", fragment=True).substitute(
+                    owner=f"Gv.{owner}", table=f"Gv.{owner}_{table}",
+                    field=selector, field_value=field_value, expression=rendered,
+                )
             return load_template("proc-assignment" if active_proc else "assignment", fragment=True).substitute(
                 object_field=object_field,
                 field=selector,
@@ -632,6 +659,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             qualified_imports.add("Runtime.SyncPrimitives")
             invocation = f"Runtime.SyncPrimitives.{primitive}"
             if ref == "self":
+                if stored:
+                    return f"{invocation} {instance_target}"
                 if primitive == "spinLockRelease":
                     invocation += "Self"
                 if dynamic:
@@ -645,7 +674,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 raise ValueError(f"{source}:{line.number}: {lock}.{method} needs a reference with a named Int type")
             while aliases[kind.name].name in aliases:
                 kind = aliases[kind.name]
-            namespace = "proc" if kind.name == "ProcRef" else kind.name
+            namespace = {"ProcRef": "proc", "FileRef": "file"}.get(kind.name, kind.name)
             rendered, reads_state = expression(line, ref, self_at("gv"))
             qualified_imports.add("Gv")
             invocation += f" (Gv.flowTarget (Gv.InstanceFlow {haskell_string(namespace)} ({rendered})))"
@@ -670,25 +699,43 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             qualified_imports.add("Runtime.SyncPrimitives")
             return f"Runtime.SyncPrimitives.{SYNC_PRIMITIVES[sync_name]}"
 
+        stored_call = STORED_CALL.fullmatch(line.text)
         call = OBJECT_CALL.fullmatch(line.text)
-        if call and not (call[1] in bindings and call[2] == "update"):
-            target, method, parameters = call.groups()
-            if target == "self":
-                target = object_name
-            target_source = spec.source if target == object_name else spec.imports.get(target)
-            if target_source is None:
+        if stored_call or (call and not (call[1] in bindings and call[2] == "update")):
+            receiver = None
+            if stored_call:
+                target, receiver, method, parameters = stored_call.groups()
+            else:
+                target, method, parameters = call.groups()
+            target_spec = object_spec(target)
+            if target_spec is None:
                 raise ValueError(
                     f"{source}:{line.number}: object {target} needs a direct import"
                 )
-            if objects[target].instance != "singleton" and not (target == object_name and active_proc):
+            if receiver is not None:
+                receivers = stored_receivers(target_spec)
+                if not receivers:
+                    raise ValueError(f"{source}:{line.number}: {target} has no stored instance type")
+                if len(receivers) > 1:
+                    raise ValueError(f"{source}:{line.number}: {target}[...] has multiple stored instance types")
+                target_spec = receivers[0]
+            target = target_spec.source.stem
+            if target_spec.stored_in:
+                if receiver is None and target != object_name:
+                    owner, _ = target_spec.stored_in
+                    raise ValueError(f"{source}:{line.number}: use {owner}[index].{method}(...) to call {target}")
+            elif target_spec.instance != "singleton" and not (target == object_name and active_proc):
                 raise ValueError(f"{source}:{line.number}: {target} has no singleton instance")
-            target_module = module_name(target_source)
+            target_module = module_name(target_spec.source)
             qualified_imports.add(target_module)
             args = call_arguments(source, line.number, parameters)
-            method_signature = objects[target].operations.get(method)
+            method_signature = target_spec.operations.get(method)
             if method_signature is None or len(args) != len(method_signature.arguments):
                 raise ValueError(f"{source}:{line.number}: {target}.{method} does not match the call")
             rendered_args = [expression(line, arg, self_at("gv")) for arg in args]
+            if target_spec.stored_in:
+                index = ("receiverIndex", False) if receiver is None else expression(line, receiver, self_at("gv"))
+                rendered_args.insert(0, index)
             invocation = " ".join(
                 [
                     f"{target}_{method}" if target == object_name else f"{target_module}.{target}_{method}",
@@ -875,7 +922,12 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
 
     argument_types = [kind.render(type_reference) for kind in operation.arguments.values()]
     binding_args = list(arguments.values())
-    if dynamic and not active_proc:
+    if stored:
+        argument_types.insert(0, "Int")
+        binding_args.insert(0, "receiverIndex")
+        state_imports.add("gets")
+        body = "    _ <- gets (receiverAt receiverIndex) >>= (pure $!)\n" + body
+    elif dynamic and not active_proc:
         argument_types.insert(0, own_module)
         binding_args.insert(0, "receiver")
     result_type = operation.result.render(type_reference)
@@ -906,7 +958,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             name=name, signature=public_signature, args=binding_args, invocation=invocation
         ) + "\n\n"
     guard_list = f"[{', '.join(guards)}]"
-    if dynamic:
+    if dynamic and not stored:
         parameter = "target" if guards else "_"
         guard_list = rf"(\{parameter} -> {guard_list})"
     return (
@@ -916,9 +968,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             name=implementation,
             signature=signature,
             binding=implementation + prefix + binding_args,
-            object_name=object_name,
+            object_argument=instance_target if stored else haskell_string(object_name),
             operation_name=operation.name,
-            hook="withFlowOperation" if dynamic else "withOperation",
+            hook="withFlowOperation" if dynamic and not stored else "withOperation",
             visibility=f"Runtime.Contention.{VISIBILITIES[visibility]}",
             guards=guard_list,
             protected_by=", ".join(
@@ -990,6 +1042,12 @@ def translate(spec, objects=None):
     hops = render_hop_handlers(spec, qualified_imports, type_names)
     exports = [name for name, _, _ in rendered]
     code = [snippet for _, _, snippet in rendered]
+    if spec.stored_in:
+        owner, field = spec.stored_in
+        qualified_imports.add("Gv")
+        code.insert(0, load_template("stored-instance", fragment=True).substitute(
+            type=module, owner=f"Gv.{owner}", table=f"Gv.{owner}_{field}", name=haskell_string(spec.source.stem),
+        ))
     if hops:
         exports.extend(("HopHandlers(..)", "followHops"))
         code.append(hops)
@@ -1001,7 +1059,7 @@ def translate(spec, objects=None):
         module=module,
         type_exports=type_exports,
         exports=", ".join(exports),
-        operation_hook="withFlowOperation" if spec.instance == "dynamic" else "withOperation",
+        operation_hook="withFlowOperation" if spec.instance == "dynamic" and not spec.stored_in else "withOperation",
         state_imports=", ".join(sorted(state_imports)),
         qualified_imports="".join(
             f"\nimport qualified {name}"
