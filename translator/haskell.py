@@ -71,6 +71,70 @@ def has_action_boundaries(operation):
     return not operation.query and any(action_boundaries(branch.actions) for branch in operation.branches)
 
 
+def action_call(text, bindings):
+    stored = STORED_CALL.fullmatch(text)
+    if stored:
+        return stored.groups()
+    call = OBJECT_CALL.fullmatch(text)
+    if call and (call[1] not in bindings or call[2] != "update"):
+        return call[1], None, call[2], call[3]
+    return None
+
+
+def stored_receivers(table, objects):
+    return [
+        item for item in objects.values()
+        if item.stored_in and item.stored_in[0] == table.source.stem
+    ]
+
+
+def nested_action_points(owner, method, objects, path=(), ancestors=frozenset()):
+    operation_key = (owner, method)
+    spec = objects[owner]
+    operation = spec.operations[method]
+    if operation.query or operation_key in ancestors:
+        return
+    for branch_index, branch in enumerate(operation.branches):
+        for action in action_boundaries(branch.actions).values():
+            yield (f"{owner}.{method}", path, (branch_index, action))
+
+        bindings = set(operation.arguments)
+        for line in branch.requires:
+            local = LOCAL_BINDING.fullmatch(line.text)
+            match = MATCH_CONDITION.fullmatch(line.text)
+            if local:
+                bindings.add(local[1])
+            elif match:
+                pattern = match[2].strip()
+                captured = CONS_PATTERN.fullmatch(pattern) or JUST_PATTERN.fullmatch(pattern)
+                if captured:
+                    bindings.update(captured.groups())
+        for line in branch.actions:
+            local = ACTION_BINDING.fullmatch(line.text)
+            call = action_call(local[2] if local else line.text, bindings)
+            if local:
+                bindings.add(local[1])
+            if not call:
+                continue
+            target, receiver, name, _ = call
+            if target in {"self", owner}:
+                called_spec = spec
+            elif target in spec.imports:
+                called_spec = objects[target]
+            else:
+                continue
+            if receiver is not None:
+                receivers = stored_receivers(called_spec, objects)
+                if len(receivers) != 1:
+                    continue
+                called_spec = receivers[0]
+            if name in called_spec.operations:
+                site = (operation_key, (branch_index, line.number))
+                yield from nested_action_points(
+                    called_spec.source.stem, name, objects, (*path, site), ancestors | {operation_key}
+                )
+
+
 TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
 
 
@@ -154,7 +218,7 @@ def current_initializer(field, scope, enums):
     return render(field.default)
 
 
-def render_operation(spec, operation, state_imports, qualified_imports, objects, current_fields):
+def render_operation(spec, operation, state_imports, qualified_imports, objects, current_fields, hooked_calls):
     source = operation.source
     fields = spec.fields
     object_name = spec.source.stem
@@ -258,12 +322,6 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             return objects[target]
         return None
 
-    def stored_receivers(table):
-        return [
-            item for item in objects.values()
-            if item.stored_in and item.stored_in[0] == table.source.stem
-        ]
-
     def binding_type(value):
         if value in bindings:
             return binding_types.get(value)
@@ -283,7 +341,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         if stored_call:
             target, _, method, _ = stored_call.groups()
             table = object_spec(target)
-            receivers = stored_receivers(table) if table else []
+            receivers = stored_receivers(table, objects) if table else []
             if len(receivers) == 1 and method in receivers[0].operations:
                 return receivers[0].operations[method].result
         elif call:
@@ -598,7 +656,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             state_imports.add("get")
         return ", ".join(guards), reads_state
 
-    def render_action(line):
+    def render_action(line, branch_index):
         current_assignment = CURRENT_ASSIGNMENT.fullmatch(line.text)
         if current_assignment:
             field, value = current_assignment.groups()
@@ -699,21 +757,16 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             qualified_imports.add("Runtime.SyncPrimitives")
             return f"Runtime.SyncPrimitives.{SYNC_PRIMITIVES[sync_name]}"
 
-        stored_call = STORED_CALL.fullmatch(line.text)
-        call = OBJECT_CALL.fullmatch(line.text)
-        if stored_call or (call and not (call[1] in bindings and call[2] == "update")):
-            receiver = None
-            if stored_call:
-                target, receiver, method, parameters = stored_call.groups()
-            else:
-                target, method, parameters = call.groups()
+        call = action_call(line.text, bindings)
+        if call:
+            target, receiver, method, parameters = call
             target_spec = object_spec(target)
             if target_spec is None:
                 raise ValueError(
                     f"{source}:{line.number}: object {target} needs a direct import"
                 )
             if receiver is not None:
-                receivers = stored_receivers(target_spec)
+                receivers = stored_receivers(target_spec, objects)
                 if not receivers:
                     raise ValueError(f"{source}:{line.number}: {target} has no stored instance type")
                 if len(receivers) > 1:
@@ -736,12 +789,20 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             if target_spec.stored_in:
                 index = ("receiverIndex", False) if receiver is None else expression(line, receiver, self_at("gv"))
                 rendered_args.insert(0, index)
-            invocation = " ".join(
-                [
-                    f"{target}_{method}" if target == object_name else f"{target_module}.{target}_{method}",
-                    *(f"({arg})" for arg, _ in rendered_args),
-                ]
-            )
+            module_prefix = "" if target == object_name else f"{target_module}."
+            function = f"{module_prefix}{target}_{method}"
+            parameters = [f"({arg})" for arg, _ in rendered_args]
+            hooked = (branch_index, line.number) in hooked_calls
+            if hooked:
+                parameters.insert(0, f"(OperationHooks.scopeActionHook actionHook ({branch_index}, {line.number}))")
+                if method_signature.has_nexthop:
+                    function += "'step"
+                    parameters.insert(1, f"({module_prefix}followHops id)")
+                else:
+                    function += "'actions"
+            invocation = " ".join([function, *parameters])
+            if hooked and method_signature.has_nexthop:
+                invocation = f"fst <$> {invocation}"
             if any(reads_state for _, reads_state in rendered_args):
                 state_imports.add("get")
                 return rf"get >>= \gv -> {invocation}"
@@ -767,7 +828,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     )
     has_nexthop = operation.has_nexthop
     step_name = f"{name}'step"
-    has_boundaries = has_action_boundaries(operation)
+    has_boundaries = has_action_boundaries(operation) or bool(hooked_calls)
     action_hook = "actionHook" if has_boundaries else "_actionHook"
     reads_before = False
     fallback_guard = "otherwise"
@@ -822,19 +883,19 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         boundaries = action_boundaries(branch.actions)
         for line in branch.actions[:-1]:
             if line.number in boundaries:
-                actions.append(f"{action_hook} {index} {boundaries[line.number]}")
+                actions.append(f"{action_hook} [] ({index}, {boundaries[line.number]})")
             local = ACTION_BINDING.fullmatch(line.text)
             if local:
-                value = render_action(Line(line.number, line.indent, local[2]))
+                value = render_action(Line(line.number, line.indent, local[2]), index)
                 actions.append(f"{bind(line, local[1], binding_type(local[2]))} <- {value}")
             else:
-                actions.append(f"_ <- {render_action(line)}")
+                actions.append(f"_ <- {render_action(line, index)}")
         last = branch.actions[-1] if branch.actions else Line(0, 8, "()")
         if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
         if last.number in boundaries:
-            actions.append(f"{action_hook} {index} {boundaries[last.number]}")
-        last_action = render_action(last)
+            actions.append(f"{action_hook} [] ({index}, {boundaries[last.number]})")
+        last_action = render_action(last, index)
         branch_result = "result"
         hop_snapshot = False
         if has_nexthop:
@@ -1018,7 +1079,7 @@ def render_hop_handlers(spec, qualified_imports, type_names):
     )
 
 
-def translate(spec, objects=None):
+def translate(spec, objects=None, hooked_calls=None):
     if objects is None:
         objects = {**load_objects(spec.imports), spec.source.stem: spec}
     module = module_name(spec.source)
@@ -1030,8 +1091,12 @@ def translate(spec, objects=None):
     state_imports = {"StateT"}
     qualified_imports = set()
     current_fields = current_schema(objects)
+    hooked_calls = hooked_calls or {}
     rendered = [
-        render_operation(spec, operation, state_imports, qualified_imports, objects, current_fields)
+        render_operation(
+            spec, operation, state_imports, qualified_imports, objects, current_fields,
+            hooked_calls.get((spec.source.stem, operation.name), ()),
+        )
         for operation in spec.operations.values()
     ]
     scope = visible_specs(spec, objects)

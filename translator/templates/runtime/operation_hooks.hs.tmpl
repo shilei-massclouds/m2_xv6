@@ -1,7 +1,7 @@
 module OperationHooks
     ( withOperation, withFlowOperation, selectFlow
-    , ActionHook, noActionHook, FlowStep(..)
-    , runFlow, runInterleaved, runInterleavedActions, runScheduled
+    , ActionHook, noActionHook, scopeActionHook, FlowStep(..)
+    , runFlow, runInterleaved, runInterleavedActions, runJoinedActions, runScheduled
     ) where
 
 import Control.Exception (throwIO)
@@ -47,10 +47,15 @@ runOperation name target visibility guards protectedBy action = do
 selectFlow :: FlowId -> StateT RuntimeState IO ()
 selectFlow = modify' . activateFlow
 
-type ActionHook = Int -> Int -> StateT RuntimeState IO ()
+type ActionSite = (Int, Int)
+
+type ActionHook = [ActionSite] -> ActionSite -> StateT RuntimeState IO ()
 
 noActionHook :: ActionHook
 noActionHook _ _ = pure ()
+
+scopeActionHook :: ActionHook -> ActionSite -> ActionHook
+scopeActionHook hook site path = hook (site : path)
 
 data FlowStep
     = FlowStep String (ActionHook -> StateT RuntimeState IO (Maybe FlowStep))
@@ -107,13 +112,42 @@ interleave limit insertionPoint occurrence boundary =
                 runFrom limit baseVisits base
 
 runRaceChain :: Integer -> Visits -> (FlowId, Maybe FlowStep) -> String -> StateT RuntimeState IO ()
-runRaceChain limit raceVisits (raceOrigin, raceStep) name = do
+runRaceChain limit raceVisits (raceOrigin, raceStep) name =
+    runRace name raceOrigin (runFrom limit raceVisits raceStep)
+
+runRace :: String -> FlowId -> StateT RuntimeState IO () -> StateT RuntimeState IO ()
+runRace name raceOrigin race = do
     baseFlow <- gets activeFlow
     reportRace name
     selectFlow raceOrigin
-    runFrom limit raceVisits raceStep
+    race
     selectFlow baseFlow
     reportResume name
+
+runJoinedActions :: FlowId -> FlowId -> String -> [ActionSite] -> ActionSite
+                 -> (ActionHook -> StateT RuntimeState IO ()) -> StateT RuntimeState IO ()
+                 -> StateT RuntimeState IO ()
+runJoinedActions baseFlow raceFlow name path site base race = do
+    previous <- gets activeFlow
+    selectFlow baseFlow
+    insertAtAction name path site base (\point -> runRace point raceFlow race)
+    selectFlow previous
+
+insertAtAction :: String -> [ActionSite] -> ActionSite -> (ActionHook -> StateT RuntimeState IO a)
+               -> (String -> StateT RuntimeState IO ()) -> StateT RuntimeState IO a
+insertAtAction name path site@(branch, line) action insertRace = do
+    reached <- liftIO (newIORef False)
+    let point = name ++ " [branch " ++ show branch ++ ", before action " ++ show line ++ "]"
+        hook currentPath currentSite
+            | currentPath == path && currentSite == site = do
+                alreadyReached <- liftIO (readIORef reached)
+                if alreadyReached then pure () else do
+                    liftIO (writeIORef reached True)
+                    insertRace point
+            | otherwise = pure ()
+    result <- action hook
+    found <- liftIO (readIORef reached)
+    if found then pure result else skipped point "base chain did not reach the planned action boundary"
 
 runSplice :: Integer -> String -> Integer -> Maybe (Int, Int)
           -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT RuntimeState IO ())
@@ -146,20 +180,12 @@ runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty
     runBase _ _ _ _ _ (Just (FlowFork _ _)) = error "unexpected fork in base chain"
 
     insertBeforeAction raceVisits baseVisits race@(_, raceStep) name branch line action = do
-        reached <- liftIO (newIORef False)
-        let point = name ++ " [branch " ++ show branch ++ ", before action " ++ show line ++ "]"
-            hook currentBranch currentLine
-                | (currentBranch, currentLine) == (branch, line) = do
-                    case raceStep of
-                        Nothing -> skipped point "race chain has no continuation"
-                        Just _ -> runRaceChain limit raceVisits race point
-                    liftIO (writeIORef reached True)
-                | otherwise = pure ()
-        (updated, next) <- advanceWith limit baseVisits name (action hook)
-        found <- liftIO (readIORef reached)
-        if found
-            then runFrom limit updated next
-            else skipped point "base chain did not reach the planned action boundary"
+        let insertRace point = case raceStep of
+                Nothing -> skipped point "race chain has no continuation"
+                Just _ -> runRaceChain limit raceVisits race point
+        (updated, next) <- advanceWith limit baseVisits name $
+            insertAtAction name [] (branch, line) action insertRace
+        runFrom limit updated next
 
 resolveStep :: Maybe FlowStep -> StateT RuntimeState IO (Maybe FlowStep)
 resolveStep (Just (FlowChoice choose)) = choose >>= resolveStep
@@ -229,5 +255,5 @@ reportRace name = liftIO $ putStrLn ("[ RACE ] after " ++ name)
 reportResume :: String -> StateT RuntimeState IO ()
 reportResume name = liftIO $ putStrLn ("[ RESUME ] after " ++ name)
 
-skipped :: String -> String -> StateT RuntimeState IO ()
+skipped :: String -> String -> StateT RuntimeState IO a
 skipped point reason = liftIO (skipEntry point reason)

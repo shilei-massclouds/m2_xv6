@@ -5,7 +5,7 @@ from hashlib import sha256
 from itertools import combinations_with_replacement, permutations
 
 from .entry import EntryCall, EntryProgram
-from .haskell import action_boundaries
+from .haskell import action_boundaries, nested_action_points
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,44 @@ class DelayedRace:
     prefix_length: int
     final_stage: str
     points: tuple[tuple[str, int] | None, ...]
+
+
+@dataclass(frozen=True)
+class JoinedInsertion:
+    base: EntryProgram
+    segment: int
+    operation: str
+    path: tuple[tuple[tuple[str, str], tuple[int, int]], ...]
+    before_action: tuple[int, int]
+
+
+def joined_insertions(programs, interleaved, objects):
+    plans = {}
+    hooked_calls = {}
+    for name, program in programs.items():
+        if program.derivation_order < 2:
+            continue
+        # Each permutation covers one direction of a splice between adjacent workers.
+        for index in program.joined_workers[:-1]:
+            base = program.segments[index].call.label
+            race = program.segments[index + 1].call.label
+            owner, method = base.split(".")
+            for operation, path, boundary in nested_action_points(owner, method, objects):
+                branch, action = boundary
+                sites = "".join(f"__call_{b}_{line}" for _, (b, line) in path)
+                point = f"{operation.replace('.', '_')}{sites}__branch_{branch}__before_action_{action}"
+                stem = f"{name}__race_{race.replace('.', '_')}__in_{point}"
+                if len(stem) > 200:
+                    stem = f"{stem[:180]}__{sha256(stem.encode()).hexdigest()[:16]}"
+                candidate = stem
+                number = 2
+                while candidate in programs or candidate in interleaved or candidate in plans:
+                    candidate = f"{stem}_{number}"
+                    number += 1
+                plans[candidate] = JoinedInsertion(program, index, operation, path, boundary)
+                for caller, site in path:
+                    hooked_calls.setdefault(caller, set()).add(site)
+    return plans, hooked_calls
 
 
 def branches(label, objects):
@@ -123,7 +161,10 @@ def flow_identity(segment, inherited):
 
 
 def interleaved_programs(programs, objects):
-    candidates = [(name, plan) for name, plan in programs.items() if plan.derivation_order >= 2]
+    candidates = [
+        (name, plan) for name, plan in programs.items()
+        if plan.derivation_order >= 2 and not plan.joined_workers
+    ]
     interleaved = {}
     for (base_name, base), (race_name, race) in permutations(candidates, 2):
         if base.target != race.target:

@@ -13,7 +13,7 @@ if not __package__:
 
 from .entry import entry_programs, translate_main
 from .haskell import translate, translate_global
-from .interleave import higher_order_programs, interleaved_programs
+from .interleave import higher_order_programs, interleaved_programs, joined_insertions
 from .spec import load_objects, parse_spec, read_spec
 
 
@@ -69,8 +69,10 @@ def main():
             objects = load_objects(imports)
             programs = entry_programs(source, lines, imports, objects)
             interleaved = interleaved_programs(programs, objects)
+            joined, hooked_calls = joined_insertions(programs, interleaved, objects)
             higher = higher_order_programs(programs, interleaved, objects)
-            orders = {1: programs, 2: interleaved, **higher}
+            second_order = {**interleaved, **joined}
+            orders = {1: programs, 2: second_order, **higher}
             orders = {order: orders[order] for order in sorted(orders) if orders[order]}
             if args.make_deps:
                 args.output.write_text(
@@ -79,9 +81,9 @@ def main():
             else:
                 files = {
                     "gv.hs": translate_global(source, objects),
-                    "results.json": result_manifest(programs, interleaved, higher),
+                    "results.json": result_manifest(programs, second_order, higher),
                     **{
-                        f"{name}.hs": translate(spec, objects)
+                        f"{name}.hs": translate(spec, objects, hooked_calls)
                         for name, spec in objects.items()
                     },
                     **{
@@ -91,6 +93,10 @@ def main():
                     **{
                         f"entries2/{name}.hs": translate_main(source, name, plan.base, plan)
                         for name, plan in interleaved.items()
+                    },
+                    **{
+                        f"entries2/{name}.hs": translate_main(source, name, plan.base, joined=plan)
+                        for name, plan in joined.items()
                     },
                     **{
                         f"entries{order}/{name}.hs": translate_main(source, name, plan.insertion.base, plan.insertion, plan)

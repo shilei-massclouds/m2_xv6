@@ -29,12 +29,15 @@ to a zero-argument method. The root takes the arguments from `entry:`.
 Use `A: B || C` to generate a path from each predecessor. Both predecessor
 results must match `A`'s signature. Rows can refer to parents declared later.
 
-Use `A: B, C` to run `A` after both `B` and `C` have completed. A first-order
-entry can declare one such join for single-operation flows that start at the
-same fork. Each worker receives the same fork result and returns `()`. A fork
-that returns `()` can also feed a zero-argument worker. The join takes no
-arguments. Each executable runs the fork once, uses one ordering of the
-workers, and passes the same `Gv` through them before running the join once.
+Use `A: B, C` to run `A` after both `B` and `C` have completed. An entry can
+declare one such join for single-operation flows that start at the same fork.
+Each worker receives the same fork result and returns `()`. A fork that returns
+`()` can also feed a zero-argument worker. The join takes no arguments. Each
+executable runs the fork once, shares `Gv` across the workers, and runs the join
+once after the workers finish. First order runs each worker to completion in
+each possible worker order. Use `derivation_order: 2` to also insert one full
+worker at an action boundary inside another worker, including inside an ordinary
+operation called by that worker. Join entries support orders 1 and 2.
 
 Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
 by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`
@@ -89,9 +92,11 @@ adjacent action lines in a base-chain method. To count these boundaries, omit
 one-sided synchronization calls such as `RemoteCpus.enable()`. They still run
 in source order. For `read`, `RemoteCpus.enable()`, `write`, the boundary is
 immediately before `write`, after the CV update. The first and last action
-groups execute with the method's entry and exit code, respectively. An ordinary
-call in `actions` runs as part of its enclosing line. Higher orders use method
-boundaries for their insertions.
+groups execute with the method's entry and exit code, respectively. For tree
+paths, an ordinary call in `actions` runs as part of its enclosing line. For
+joined workers, the planner follows ordinary calls into the callee's action
+boundaries up to the first repeated operation on a call path. Higher orders use
+method boundaries for their insertions.
 
 The generated program name identifies the base chain, the race chain, and
 the boundary. For an action boundary it also identifies the branch and the

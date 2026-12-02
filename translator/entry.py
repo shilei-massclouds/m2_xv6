@@ -49,6 +49,7 @@ class EntryProgram:
     target: str = ""
     derivation_order: int = 1
     result_name: str = ""
+    joined_workers: range = range(0)
 
 
 def entry_targets(source, lines):
@@ -186,10 +187,14 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects, d
     if joins:
         join = joins[0]
         _, number = dependencies[join]
-        if len(joins) != 1 or derivation_order != 1:
-            raise ValueError(f"{source}:{number}: expected one flow join in a first-order entry")
+        if len(joins) != 1:
+            raise ValueError(f"{source}:{number}: expected one flow join per entry")
+        if derivation_order > 2:
+            raise ValueError(f"{source}:{number}: flow joins support derivation orders 1 and 2")
         return joined_flow_paths(source, root, imports, objects, calls, dependencies, join, aliases)
-    return tree_flow_paths(source, root, imports, objects, calls, dependencies, aliases)
+    return [(leaf, path, range(0)) for leaf, path in tree_flow_paths(
+        source, root, imports, objects, calls, dependencies, aliases
+    )]
 
 
 def check_flow_arguments(source, number, boundary, child, aliases):
@@ -248,10 +253,13 @@ def joined_flow_paths(source, root, imports, objects, calls, dependencies, join,
                         for name in order
                     )
                     schedule = "_then_".join(name.replace(".", "_") for name in order)
-                    programs.append((f"{leaf}__{schedule}", path[:index] + steps + path[index + 1:]))
+                    programs.append((
+                        f"{leaf}__{schedule}", path[:index] + steps + path[index + 1:],
+                        range(index, index + len(steps)),
+                    ))
                 break
         else:
-            programs.append((leaf, path))
+            programs.append((leaf, path, range(0)))
     return programs
 
 
@@ -387,7 +395,7 @@ def entry_programs(source, lines, imports, objects):
         paths = flow_paths(
             source, flows, indentation + 4, invocation.label, invocation, imports, objects, derivation_order
         )
-        for leaf, path in paths:
+        for leaf, path, joined_workers in paths:
             program_name = name
             result_name = f"{target}.{method}({parameters})"
             if flows:
@@ -398,17 +406,19 @@ def entry_programs(source, lines, imports, objects):
                     program_name = f"{base}_{suffix}"
                     suffix += 1
                 result_name = program_name
-            programs[program_name] = EntryProgram(path, recursion_limit, expected, name, derivation_order, result_name)
+            programs[program_name] = EntryProgram(
+                path, recursion_limit, expected, name, derivation_order, result_name, joined_workers
+            )
     return programs
 
 
-def translate_main(source, name, program, insertion=None, delayed=None):
+def translate_main(source, name, program, insertion=None, delayed=None, joined=None):
     segments = program.segments
     uses_flow = bool(insertion) or len(segments) > 1 or segments[0].call.has_nexthop
     plans = (program, insertion.race) if insertion else (program,)
     all_segments = [segment for plan in plans for segment in plan.segments]
     selects_proc = any(segment.select_proc for segment in all_segments)
-    selects_flow = selects_proc or any(segment.call.flow_name for segment in all_segments)
+    selects_flow = joined is not None or selects_proc or any(segment.call.flow_name for segment in all_segments)
     imports = {}
     definitions = []
 
@@ -416,7 +426,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         imports.setdefault(call.module, set()).add(name)
         return f"{call.module}.{name}"
 
-    def invoke(call, args, handlers=None, *, flow=False):
+    def invoke(call, args, handlers=None, *, flow=False, nested_hook=False):
         if handlers is not None:
             name = qualified(call, call.binding + "'step")
             args = ["_actionHook", handlers, *args]
@@ -425,7 +435,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
             follow = qualified(call, "followHops")
             invocation = " ".join([name, "_actionHook", f"({follow} id)", *args])
             return f"(fst <$> {invocation})"
-        elif flow and call.has_action_boundaries:
+        elif (flow and call.has_action_boundaries) or nested_hook:
             name = qualified(call, call.binding + "'actions")
             args = ["_actionHook", *args]
         else:
@@ -439,10 +449,11 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         return stage_label(call.label)
 
     def next_step(steps, index, namespace, proc_selected):
-        args = [f"{namespace}step{index + 1}"]
+        next_index = index + (2 if joined and index == joined.segment else 1)
+        args = [f"{namespace}step{next_index}"]
         if proc_selected:
             args.append("procRef")
-        passes_value = bool(steps[index + 1].call.parameter_types)
+        passes_value = bool(steps[next_index].call.parameter_types)
         if passes_value:
             args.append("incoming" if steps[index].forward_input else "value")
         return " ".join(args), passes_value
@@ -478,7 +489,21 @@ def translate_main(source, name, program, insertion=None, delayed=None):
 
     def advance(steps, index, namespace, proc_selected, call, args):
         next_call, passes_value = next_step(steps, index, namespace, proc_selected)
-        invocation = invoke(call, args, flow=True)
+        if joined and index == joined.segment:
+            race = steps[index + 1].call
+            base_flow, race_flow = (haskell_string(worker.label.split(".")[0]) for worker in (call, race))
+            path = "[" + ", ".join(f"({branch}, {line})" for _, (branch, line) in joined.path) + "]"
+            branch, action = joined.before_action
+            point = haskell_string(joined.operation)
+            base_run = invoke(call, args, nested_hook=True)
+            race_run = invoke(race, args)
+            invocation = (
+                f"runJoinedActions (ObjectFlow {base_flow}) (ObjectFlow {race_flow}) "
+                f"{point} {path} ({branch}, {action}) "
+                rf"(\_actionHook -> {base_run}) ({race_run})"
+            )
+        else:
+            invocation = invoke(call, args, flow=True)
         if passes_value and not steps[index].forward_input:
             return rf"{invocation} >>= \value -> pure (Just ({next_call}))"
         return f"Just ({next_call}) <$ {invocation}"
@@ -514,6 +539,8 @@ def translate_main(source, name, program, insertion=None, delayed=None):
         proc_selected = any(segment.select_proc for segment in steps[:start])
         end = stop + 1 if stop is not None else len(steps)
         for index in range(start, end):
+            if joined and index == joined.segment + 1:
+                continue
             segment = steps[index]
             call = segment.call
             at_last = index == stop
@@ -539,7 +566,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
             else:
                 action = "Nothing <$ " + invoke(call, args, flow=True)
 
-            if call.flow_name:
+            if call.flow_name and not (joined and index == joined.segment):
                 selection = f"selectFlow (ObjectFlow {haskell_string(call.flow_name)})"
                 action = f"do\n    {selection}\n" + indent(action, "    ")
             if call.current_proc_cpu and not segment.select_proc:
@@ -603,6 +630,8 @@ def translate_main(source, name, program, insertion=None, delayed=None):
     hook_imports = []
     if uses_flow:
         hook_imports.extend(("FlowStep(..)", run if insertion else "runFlow"))
+    if joined:
+        hook_imports.append("runJoinedActions")
     if selects_flow:
         hook_imports.append("selectFlow")
     run_entry = "runEntry"
@@ -611,7 +640,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
             "Ok" if fragment is None else f"Err {haskell_string(fragment)}"
             for fragment in program.expected_results
         )
-        result_name = haskell_string(name if insertion else program.result_name)
+        result_name = haskell_string(name if insertion or joined else program.result_name)
         run_entry = f"checkResult {result_name} [{expected}]"
     return load_template("main").substitute(
         source=source.name,
