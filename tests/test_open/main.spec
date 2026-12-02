@@ -5,6 +5,10 @@ opens_created_and_existing_file:
     entry: open_cases.check_open()
     expect_result: Ok
 
+allocates_distinct_inodes_and_resolves_default_path:
+    entry: open_cases.check_inode_allocation()
+    expect_result: Ok
+
 spin_lock_updates_and_restores_cv:
     entry: open_cases.check_spin_lock()
     expect_result: Ok

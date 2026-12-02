@@ -34,6 +34,24 @@ check_open() -> ():
         file_table.table[1] == Just(File(inode, 0, ""))
         CV == (0, 0, 0, 0)
 
+check_inode_allocation() -> ():
+    requires:
+    actions:
+        let first = inode_table.alloc()
+        let named = inode_table.create()
+        let existing = inode_table.create()
+        let found = inode_table.namei()
+        let next = inode_table.alloc()
+        ()
+    ensures:
+        first == 0
+        named == 1
+        existing == named
+        found == named
+        next == 2
+        length(inode_table.table) == 100
+        CV == (0, 0, 0, 0)
+
 check_spin_lock() -> ():
     requires:
     actions:

@@ -1,34 +1,43 @@
+import inode.spec
+
 types:
     type InodeRef = Int
-
-    struct Inode:
-        links: Int = 1
 
 guards:
     GuardSpinLock(self)
 
 props:
-    # Slot 0 represents the single path in this model.
-    table: [Maybe<Inode>] = [Nothing]
+    table: [Maybe<Inode>] = replicate 100 Nothing
+    default_inode: Maybe<InodeRef> = Nothing
+
+alloc() -> InodeRef:
+    requires:
+        match(elemIndex(Nothing, self.table), Just(ref))
+    actions:
+        self.table[ref] = Just(Inode())
+        ref
+    ensures:
+        self.table[ref] == Just(Inode())
 
 create() -> InodeRef:
     requires:
-        self.table[0] == Nothing
+        match(self.default_inode, Just(ref))
     actions:
-        self.table[0] = Just(Inode())
-        0
+        ref
     ensures:
-        self.table[0] == Just(Inode())
 
     requires:
-        self.table[0] /= Nothing
+        self.default_inode == Nothing
     actions:
-        0
+        let ref = self.alloc()
+        self.default_inode = Just(ref)
+        ref
     ensures:
+        self.default_inode == Just(ref)
 
 namei() -> InodeRef:
     requires:
-        self.table[0] /= Nothing
+        match(self.default_inode, Just(ref))
     actions:
-        0
+        ref
     ensures:
