@@ -7,10 +7,18 @@ stored_in: file_table.table
 props:
     inode: InodeRef
     offset: Int
+    content: String = ""
 
-write() -> ():
+write(text: String) -> ():
     requires:
     actions:
-        # TODO: Define the write arguments and update the file state.
+        self.content = self.content ++ text
+        self.offset = self.offset + length(text)
         ()
+    ensures:
+
+read() -> String:
+    requires:
+    actions:
+        self.content
     ensures:

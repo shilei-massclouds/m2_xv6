@@ -30,8 +30,8 @@ check_open() -> ():
         existing == 1
         current.ofile[created] == Just(0)
         current.ofile[existing] == Just(1)
-        file_table.table[0] == Just(File(inode, 0))
-        file_table.table[1] == Just(File(inode, 0))
+        file_table.table[0] == Just(File(inode, 0, ""))
+        file_table.table[1] == Just(File(inode, 0, ""))
         CV == (0, 0, 0, 0)
 
 check_spin_lock() -> ():

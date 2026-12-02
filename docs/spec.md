@@ -31,10 +31,10 @@ results must match `A`'s signature. Rows can refer to parents declared later.
 
 Use `A: B, C` to run `A` after both `B` and `C` have completed. A first-order
 entry can declare one such join for single-operation flows that start at the
-same fork. Each worker takes no arguments and returns `()`. The join takes no
-arguments. The translator generates an executable for each ordering of the
-workers. Each executable runs the fork once and passes the same `Gv` through
-all workers before running the join once.
+same fork. Each worker receives the same fork result and returns `()`. A fork
+that returns `()` can also feed a zero-argument worker. The join takes no
+arguments. Each executable runs the fork once, uses one ordering of the
+workers, and passes the same `Gv` through them before running the join once.
 
 Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
 by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`

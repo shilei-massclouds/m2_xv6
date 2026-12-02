@@ -1,13 +1,11 @@
 import ../../../fs/file_table.spec
-import verify.spec
 
 instance: abstract
 
 props:
 
-run() -> ():
+run(ref: FileRef) -> ():
     requires:
-        match(verify.shared_file, Just(ref))
     actions:
-        file_table[ref].write()
+        file_table[ref].write("hello")
     ensures:

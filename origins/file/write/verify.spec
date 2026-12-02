@@ -6,18 +6,20 @@ initial_current:
 props:
     shared_file: Maybe<FileRef> = Nothing
 
-start() -> ():
+start() -> FileRef:
     requires:
     actions:
         let inode = inode_table.create()
         let ref = file_table.alloc(inode)
         self.shared_file = Just(ref)
-        ()
+        ref
     ensures:
 
 check() -> ():
     requires:
+        match(self.shared_file, Just(ref))
     actions:
+        let content = file_table[ref].read()
         ()
     ensures:
-        # TODO: Check the shared file after both writes.
+        content == "hellohello"

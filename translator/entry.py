@@ -38,6 +38,7 @@ class FlowSegment:
     call: EntryCall
     boundary: EntryCall | None = None
     select_proc: bool = False
+    forward_input: bool = False
 
 
 @dataclass
@@ -181,16 +182,32 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects, d
         if joined:
             joins.append(child)
 
+    aliases = {name: kind for spec in objects.values() for name, kind in spec.aliases.items()}
     if joins:
         join = joins[0]
         _, number = dependencies[join]
         if len(joins) != 1 or derivation_order != 1:
             raise ValueError(f"{source}:{number}: expected one flow join in a first-order entry")
-        return joined_flow_paths(source, root, imports, objects, calls, dependencies, join)
-    return tree_flow_paths(source, root, imports, objects, calls, dependencies)
+        return joined_flow_paths(source, root, imports, objects, calls, dependencies, join, aliases)
+    return tree_flow_paths(source, root, imports, objects, calls, dependencies, aliases)
 
 
-def joined_flow_paths(source, root, imports, objects, calls, dependencies, join):
+def check_flow_arguments(source, number, boundary, child, aliases):
+    def canonical(kind, seen=frozenset()):
+        if kind.element is not None:
+            return SpecType(kind.name, canonical(kind.element, seen))
+        if kind.name in aliases and kind.name not in seen:
+            return canonical(aliases[kind.name], seen | {kind.name})
+        return kind
+
+    result = canonical(boundary.result)
+    parameters = tuple(map(canonical, child.parameter_types))
+    if parameters != (result,) and not (not parameters and result.name == "()"):
+        expected = boundary.result.render(str)
+        raise ValueError(f"{source}:{number}: {child.label} cannot receive {expected} from {boundary.label}")
+
+
+def joined_flow_paths(source, root, imports, objects, calls, dependencies, join, aliases):
     workers, number = dependencies[join]
     if any(worker == join or worker not in dependencies for worker in workers):
         raise ValueError(f"{source}:{number}: join predecessors must be flow entries")
@@ -201,15 +218,18 @@ def joined_flow_paths(source, root, imports, objects, calls, dependencies, join)
     worker_set = set(workers)
     if any(worker_set.intersection(parents) for child, (parents, _) in dependencies.items() if child != join):
         raise ValueError(f"{source}:{number}: joined flows must lead directly to the join")
-    fork_owner = fork_parents[0].rsplit(".", 1)[0]
+    fork = fork_parents[0]
+    fork_owner = fork.rsplit(".", 1)[0]
     join_owner = join.rsplit(".", 1)[0]
     worker_owners = {worker.rsplit(".", 1)[0] for worker in workers}
     if len(worker_owners) != len(workers) or worker_owners.intersection({fork_owner, join_owner}):
         raise ValueError(f"{source}:{number}: each joined flow must use a separate worker object")
+    fork_call = calls.get(fork) or resolve_flow_call(source, number, fork, imports, objects)
     for worker in workers:
         call = calls[worker]
-        if call.has_nexthop or call.current_proc_cpu or call.parameter_types or call.result != SpecType("()"):
-            raise ValueError(f"{source}:{number}: joined flow {worker} must be a single () -> () operation")
+        if call.has_nexthop or call.current_proc_cpu or call.result != SpecType("()"):
+            raise ValueError(f"{source}:{number}: joined flow {worker} must be a single object operation returning ()")
+        check_flow_arguments(source, dependencies[worker][1], fork_call, call, aliases)
     if calls[join].parameter_types or calls[join].current_proc_cpu:
         raise ValueError(f"{source}:{number}: flow join {join} must be a zero-argument object operation")
 
@@ -217,13 +237,16 @@ def joined_flow_paths(source, root, imports, objects, calls, dependencies, join)
     tree_calls = {name: call for name, call in calls.items() if name not in others}
     tree_dependencies = {name: edge for name, edge in dependencies.items() if name not in others}
     tree_dependencies[join] = [first], number
-    paths = tree_flow_paths(source, root, imports, objects, tree_calls, tree_dependencies)
+    paths = tree_flow_paths(source, root, imports, objects, tree_calls, tree_dependencies, aliases)
     programs = []
     for leaf, path in paths:
         for index, segment in enumerate(path):
             if segment.call.label == first:
                 for order in permutations(workers):
-                    steps = tuple(FlowSegment(calls[name], calls[name]) for name in order)
+                    steps = tuple(
+                        FlowSegment(calls[name], calls[name], forward_input=bool(calls[name].parameter_types))
+                        for name in order
+                    )
                     schedule = "_then_".join(name.replace(".", "_") for name in order)
                     programs.append((f"{leaf}__{schedule}", path[:index] + steps + path[index + 1:]))
                 break
@@ -232,7 +255,7 @@ def joined_flow_paths(source, root, imports, objects, calls, dependencies, join)
     return programs
 
 
-def tree_flow_paths(source, root, imports, objects, calls, dependencies):
+def tree_flow_paths(source, root, imports, objects, calls, dependencies, aliases):
     reachable = {}
     for start, call in calls.items():
         prefix, method = start.rsplit(".", 1)
@@ -248,15 +271,6 @@ def tree_flow_paths(source, root, imports, objects, calls, dependencies):
             methods[key] = any(branch.nexthop is None for branch in branches)
             pending.extend(branch.nexthop.method for branch in branches if branch.nexthop)
         reachable[start] = methods
-
-    aliases = {name: kind for spec in objects.values() for name, kind in spec.aliases.items()}
-
-    def canonical(kind, seen=frozenset()):
-        if kind.element is not None:
-            return SpecType(kind.name, canonical(kind.element, seen))
-        if kind.name in aliases and kind.name not in seen:
-            return canonical(aliases[kind.name], seen | {kind.name})
-        return kind
 
     children = {start: [] for start in calls}
 
@@ -286,11 +300,7 @@ def tree_flow_paths(source, root, imports, objects, calls, dependencies):
                 message = "has multiple flow entries" if candidates else "is not in the entry tree"
                 raise ValueError(f"{source}:{number}: {parent} {message}")
             boundary = calls.get(parent) or resolve_flow_call(source, number, parent, imports, objects)
-            result = canonical(boundary.result)
-            parameters = tuple(map(canonical, calls[child].parameter_types))
-            if parameters != (result,) and not (not parameters and result.name == "()"):
-                expected = boundary.result.render(str)
-                raise ValueError(f"{source}:{number}: {child} cannot receive {expected} from {parent}")
+            check_flow_arguments(source, number, boundary, calls[child], aliases)
             children[candidates[0]].append((child, boundary, number))
 
     programs = []
@@ -434,7 +444,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
             args.append("procRef")
         passes_value = bool(steps[index + 1].call.parameter_types)
         if passes_value:
-            args.append("value")
+            args.append("incoming" if steps[index].forward_input else "value")
         return " ".join(args), passes_value
 
     def handlers_for(call, boundary, name, proc_selected, boundary_action, alternate=None):
@@ -469,7 +479,7 @@ def translate_main(source, name, program, insertion=None, delayed=None):
     def advance(steps, index, namespace, proc_selected, call, args):
         next_call, passes_value = next_step(steps, index, namespace, proc_selected)
         invocation = invoke(call, args, flow=True)
-        if passes_value:
+        if passes_value and not steps[index].forward_input:
             return rf"{invocation} >>= \value -> pure (Just ({next_call}))"
         return f"Just ({next_call}) <$ {invocation}"
 
