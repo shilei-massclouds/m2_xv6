@@ -32,11 +32,13 @@ def make_dependencies(objects, orders):
     )
 
 
-def result_manifest(programs, interleaved, higher):
+def result_manifest(programs, interleaved, higher, joined):
     entries = {name: program.target for name, program in programs.items()}
     entries.update((name, plan.base.target) for name, plan in interleaved.items())
     for plans in higher.values():
         entries.update((name, plan.insertion.base.target) for name, plan in plans.items())
+    for plans in joined.values():
+        entries.update((name, plan.base.target) for name, plan in plans.items())
     expected = {program.target: program.expected_results or (None,) for program in programs.values()}
     return dumps({"entries": entries, "expected": expected}, indent=2) + "\n"
 
@@ -69,10 +71,14 @@ def main():
             objects = load_objects(imports)
             programs = entry_programs(source, lines, imports, objects)
             interleaved = interleaved_programs(programs, objects)
-            joined, hooked_calls = joined_insertions(programs, interleaved, objects)
             higher = higher_order_programs(programs, interleaved, objects)
-            second_order = {**interleaved, **joined}
-            orders = {1: programs, 2: second_order, **higher}
+            used_names = set(programs) | set(interleaved)
+            for plans in higher.values():
+                used_names.update(plans)
+            joined, hooked_calls = joined_insertions(programs, used_names, objects)
+            orders = {1: programs, 2: interleaved, **higher}
+            for order, plans in joined.items():
+                orders[order] = {**orders.get(order, {}), **plans}
             orders = {order: orders[order] for order in sorted(orders) if orders[order]}
             if args.make_deps:
                 args.output.write_text(
@@ -81,7 +87,7 @@ def main():
             else:
                 files = {
                     "gv.hs": translate_global(source, objects),
-                    "results.json": result_manifest(programs, second_order, higher),
+                    "results.json": result_manifest(programs, interleaved, higher, joined),
                     **{
                         f"{name}.hs": translate(spec, objects, hooked_calls)
                         for name, spec in objects.items()
@@ -95,8 +101,8 @@ def main():
                         for name, plan in interleaved.items()
                     },
                     **{
-                        f"entries2/{name}.hs": translate_main(source, name, plan.base, joined=plan)
-                        for name, plan in joined.items()
+                        f"entries{order}/{name}.hs": translate_main(source, name, plan.base, joined=plan)
+                        for order, plans in joined.items() for name, plan in plans.items()
                     },
                     **{
                         f"entries{order}/{name}.hs": translate_main(source, name, plan.insertion.base, plan.insertion, plan)

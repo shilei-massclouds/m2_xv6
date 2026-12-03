@@ -5,7 +5,7 @@ from hashlib import sha256
 from itertools import combinations_with_replacement, permutations
 
 from .entry import EntryCall, EntryProgram
-from .haskell import action_boundaries, nested_action_points
+from .haskell import action_boundaries, nested_action_paths
 
 
 @dataclass(frozen=True)
@@ -28,18 +28,49 @@ class DelayedRace:
     points: tuple[tuple[str, int] | None, ...]
 
 
+ActionPoint = tuple[str, tuple[tuple[tuple[str, str], tuple[int, int]], ...], tuple[int, int]]
+
+
 @dataclass(frozen=True)
 class JoinedInsertion:
     base: EntryProgram
     segment: int
-    operation: str
-    path: tuple[tuple[tuple[str, str], tuple[int, int]], ...]
-    before_action: tuple[int, int]
+    start: ActionPoint
+    delays: tuple[tuple[ActionPoint, ActionPoint | None], ...] = ()
 
 
-def joined_insertions(programs, interleaved, objects):
-    plans = {}
+def action_point_name(point):
+    if point is None:
+        return "at_end"
+    operation, path, (branch, action) = point
+    sites = "".join(f"__call_{b}_{line}" for _, (b, line) in path)
+    return f"{operation.replace('.', '_')}{sites}__branch_{branch}__before_action_{action}"
+
+
+def joined_schedules(base_paths, race_paths, max_delays):
+    tails = {
+        count: dict.fromkeys(path[-count:] for path in race_paths if len(path) >= count)
+        for count in range(1, max_delays + 1)
+    }
+    for path in base_paths:
+        for index, start in enumerate(path):
+            yield start, ()
+            for count, race_tails in tails.items():
+                for tail in race_tails:
+                    for points in combinations_with_replacement((*path[index + 1:], None), count):
+                        yield start, tuple(zip(tail, points))
+
+
+def joined_insertions(programs, used_names, objects):
+    orders = {}
     hooked_calls = {}
+    paths = {}
+
+    def action_paths(label):
+        if label not in paths:
+            paths[label] = tuple(dict.fromkeys(nested_action_paths(*label.split("."), objects)))
+        return paths[label]
+
     for name, program in programs.items():
         if program.derivation_order < 2:
             continue
@@ -47,23 +78,29 @@ def joined_insertions(programs, interleaved, objects):
         for index in program.joined_workers[:-1]:
             base = program.segments[index].call.label
             race = program.segments[index + 1].call.label
-            owner, method = base.split(".")
-            for operation, path, boundary in nested_action_points(owner, method, objects):
-                branch, action = boundary
-                sites = "".join(f"__call_{b}_{line}" for _, (b, line) in path)
-                point = f"{operation.replace('.', '_')}{sites}__branch_{branch}__before_action_{action}"
-                stem = f"{name}__race_{race.replace('.', '_')}__in_{point}"
+            base_paths = action_paths(base)
+            race_paths = action_paths(race) if program.derivation_order > 2 else ()
+            max_delays = min(program.derivation_order - 2, max(map(len, race_paths), default=0))
+            for start, delays in dict.fromkeys(joined_schedules(base_paths, race_paths, max_delays)):
+                points = action_point_name(start)
+                if delays:
+                    cuts = "__".join(action_point_name(cut) for cut, _ in delays)
+                    slots = "__".join(action_point_name(point) for _, point in delays)
+                    points += f"__delay_{cuts}__to_{slots}"
+                stem = f"{name}__race_{race.replace('.', '_')}__in_{points}"
                 if len(stem) > 200:
                     stem = f"{stem[:180]}__{sha256(stem.encode()).hexdigest()[:16]}"
                 candidate = stem
                 number = 2
-                while candidate in programs or candidate in interleaved or candidate in plans:
+                while candidate in used_names:
                     candidate = f"{stem}_{number}"
                     number += 1
-                plans[candidate] = JoinedInsertion(program, index, operation, path, boundary)
-                for caller, site in path:
-                    hooked_calls.setdefault(caller, set()).add(site)
-    return plans, hooked_calls
+                used_names.add(candidate)
+                orders.setdefault(len(delays) + 2, {})[candidate] = JoinedInsertion(program, index, start, delays)
+                for point in (start, *(point for pair in delays for point in pair if point is not None)):
+                    for caller, site in point[1]:
+                        hooked_calls.setdefault(caller, set()).add(site)
+    return orders, hooked_calls
 
 
 def branches(label, objects):

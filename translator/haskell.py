@@ -2,6 +2,7 @@
 
 import re
 from functools import cache
+from itertools import product
 from os.path import relpath
 from pathlib import Path
 from string import Template
@@ -145,17 +146,18 @@ def expand_reference_call(line, spec, operation, aliases, objects):
     return Line(line.number, line.indent, f"{prefix}{table}[{ref}].{method}({parameters})")
 
 
-def nested_action_points(owner, method, objects, path=(), ancestors=frozenset()):
+def nested_action_paths(owner, method, objects, path=(), ancestors=frozenset()):
+    """Yield the action boundaries in execution order for each combination of branches."""
     operation_key = (owner, method)
     spec = objects[owner]
     operation = spec.operations[method]
     if operation.query or operation_key in ancestors:
+        yield ()
         return
     aliases = {alias: kind for item in visible_specs(spec, objects) for alias, kind in item.aliases.items()}
     for branch_index, branch in enumerate(operation.branches):
-        for action in action_boundaries(branch.actions).values():
-            yield (f"{owner}.{method}", path, (branch_index, action))
-
+        boundaries = action_boundaries(branch.actions)
+        parts = []
         bindings = set(operation.arguments)
         for line in branch.requires:
             local = LOCAL_BINDING.fullmatch(line.text)
@@ -168,6 +170,9 @@ def nested_action_points(owner, method, objects, path=(), ancestors=frozenset())
                 if captured:
                     bindings.update(captured.groups())
         for line in branch.actions:
+            if line.number in boundaries:
+                point = (f"{owner}.{method}", path, (branch_index, boundaries[line.number]))
+                parts.append(((point,),))
             line = expand_reference_call(line, spec, operation, aliases, objects)
             local = ACTION_BINDING.fullmatch(line.text)
             call = action_call(local[2] if local else line.text, bindings)
@@ -189,9 +194,11 @@ def nested_action_points(owner, method, objects, path=(), ancestors=frozenset())
                 called_spec = receivers[0]
             if name in called_spec.operations:
                 site = (operation_key, (branch_index, line.number))
-                yield from nested_action_points(
+                parts.append(nested_action_paths(
                     called_spec.source.stem, name, objects, (*path, site), ancestors | {operation_key}
-                )
+                ))
+        for blocks in product(*parts):
+            yield tuple(point for block in blocks for point in block)
 
 
 TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
@@ -1073,7 +1080,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         boundaries = action_boundaries(branch.actions)
         for line in action_lines[:-1]:
             if line.number in boundaries:
-                actions.append(f"{action_hook} [] ({index}, {boundaries[line.number]})")
+                actions.append(f"{action_hook} {haskell_string(label)} [] ({index}, {boundaries[line.number]})")
             local = ACTION_BINDING.fullmatch(line.text)
             if local:
                 value = render_action(Line(line.number, line.indent, local[2]), index)
@@ -1084,7 +1091,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
         if last.number in boundaries:
-            actions.append(f"{action_hook} [] ({index}, {boundaries[last.number]})")
+            actions.append(f"{action_hook} {haskell_string(label)} [] ({index}, {boundaries[last.number]})")
         last_action = render_action(last, index)
         branch_result = "result"
         hop_snapshot = False

@@ -37,7 +37,8 @@ executable runs the fork once, shares `Gv` across the workers, and runs the join
 once after the workers finish. First order runs each worker to completion in
 each possible worker order. Use `derivation_order: 2` to also insert one full
 worker at an action boundary inside another worker, including inside an ordinary
-operation called by that worker. Join entries support orders 1 and 2.
+operation called by that worker. Higher orders can split the inserted worker
+at its own action boundaries and resume it later.
 
 Use `cpu.curr_proc.start: cpu.sched_loop` to hand off to the process selected
 by a CPU. After the scheduler exits, `Nothing` ends the path. `Just(ref)`
@@ -95,8 +96,7 @@ immediately before `write`, after the CV update. The first and last action
 groups execute with the method's entry and exit code, respectively. For tree
 paths, an ordinary call in `actions` runs as part of its enclosing line. For
 joined workers, the planner follows ordinary calls into the callee's action
-boundaries up to the first repeated operation on a call path. Higher orders use
-method boundaries for their insertions.
+boundaries up to the first repeated operation on a call path.
 
 The generated program name identifies the base chain, the race chain, and
 the boundary. For an action boundary it also identifies the branch and the
@@ -132,6 +132,13 @@ recursion counts. Every stage reads the latest shared `Gv` and enforces CV
 checks. The planner uses the declared stage graph to enumerate candidate
 paths. A program reports `[ SKIP ]` if its branch choices miss a planned
 boundary or if the delayed stage has a successor at runtime.
+
+For joined workers, the planner uses action boundaries for both the initial
+insertion and the delayed stages. It splits the last `N - 2` stages of the
+inserted worker at its own action boundaries and places them at later action
+boundaries of the base worker or after the base worker completes. The join runs
+after all workers have finished. A program reports `[ SKIP ]` when a worker
+misses a planned boundary or synchronization prevents the planned resumption.
 
 ## Object specification
 

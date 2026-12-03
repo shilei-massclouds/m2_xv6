@@ -168,7 +168,7 @@ def resolve_flow_call(source, number, label, imports, objects):
     )
 
 
-def flow_paths(source, flows, indentation, root, invocation, imports, objects, derivation_order):
+def flow_paths(source, flows, indentation, root, invocation, imports, objects):
     calls = {root: invocation}
     dependencies = {}
     joins = []
@@ -196,8 +196,6 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects, d
         _, number = dependencies[join]
         if len(joins) != 1:
             raise ValueError(f"{source}:{number}: expected one flow join per entry")
-        if derivation_order > 2:
-            raise ValueError(f"{source}:{number}: flow joins support derivation orders 1 and 2")
         return joined_flow_paths(source, root, imports, objects, calls, dependencies, join, aliases)
     return [(leaf, path, range(0)) for leaf, path in tree_flow_paths(
         source, root, imports, objects, calls, dependencies, aliases
@@ -400,7 +398,7 @@ def entry_programs(source, lines, imports, objects):
                 raise ValueError(f"{source}:{header.number}: flows needs at least one declaration")
 
         paths = flow_paths(
-            source, flows, indentation + 4, invocation.label, invocation, imports, objects, derivation_order
+            source, flows, indentation + 4, invocation.label, invocation, imports, objects
         )
         for leaf, path, joined_workers in paths:
             program_name = name
@@ -500,16 +498,31 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
         if joined and index == joined.segment:
             race = steps[index + 1].call
             base_flow, race_flow = (haskell_string(worker.label.split(".")[0]) for worker in (call, race))
-            path = "[" + ", ".join(f"({branch}, {line})" for _, (branch, line) in joined.path) + "]"
-            branch, action = joined.before_action
-            point = haskell_string(joined.operation)
+            def render_point(point):
+                operation, path, (branch, action) = point
+                sites = ", ".join(f"({b}, {line})" for _, (b, line) in path)
+                return f"{haskell_string(operation)} [{sites}] ({branch}, {action})"
+
             base_run = invoke(call, args, nested_hook=True)
-            race_run = invoke(race, args)
-            invocation = (
-                f"runJoinedActions (ObjectFlow {base_flow}) (ObjectFlow {race_flow}) "
-                f"{point} {path} ({branch}, {action}) "
-                rf"(\_actionHook -> {base_run}) ({race_run})"
-            )
+            flows = f"(ObjectFlow {base_flow}) (ObjectFlow {race_flow})"
+            point = render_point(joined.start)
+            if joined.delays:
+                schedule = []
+                for cut, slot in joined.delays:
+                    resume = f"Just (ActionPoint {render_point(slot)})" if slot else "Nothing"
+                    schedule.append(f"(ActionPoint {render_point(cut)}, {resume})")
+                race_run = invoke(race, args, nested_hook=True)
+                invocation = (
+                    f"runScheduledJoinedActions {flows} (ActionPoint {point}) "
+                    f"[{', '.join(schedule)}] "
+                    rf"(\_actionHook -> {base_run}) (\_actionHook -> {race_run})"
+                )
+            else:
+                race_run = invoke(race, args)
+                invocation = (
+                    f"runJoinedActions {flows} {point} "
+                    rf"(\_actionHook -> {base_run}) ({race_run})"
+                )
         else:
             invocation = invoke(call, args, flow=True)
         if passes_value and not steps[index].forward_input:
@@ -640,7 +653,7 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
     if uses_flow:
         hook_imports.extend(("FlowStep(..)", run if insertion else "runFlow"))
     if joined:
-        hook_imports.append("runJoinedActions")
+        hook_imports.extend(("runScheduledJoinedActions", "ActionPoint(..)") if joined.delays else ("runJoinedActions",))
     if selects_flow:
         hook_imports.append("selectFlow")
     run_entry = "runEntry"

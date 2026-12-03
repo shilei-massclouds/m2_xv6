@@ -3,6 +3,7 @@ module OperationHooks
     , ActionHook, noActionHook, scopeActionHook, FlowStep(..)
     , OperationResult(..), flowResult, finishCall
     , runFlow, runInterleaved, runInterleavedActions, runJoinedActions, runScheduled
+    , ActionPoint(..), runScheduledJoinedActions
     ) where
 
 import Control.Exception (throwIO)
@@ -13,7 +14,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Gv (FlowId, activeFlow, activateFlow, cv, flowTarget)
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
-import Runtime.Derivation (Derivation, Gate, awaitGate, breakHere, checkpoint, handoff, newGate, openGate, spawn)
+import Runtime.Derivation (Derivation, Gate, awaitGate, awaitInsertion, breakHere, checkpoint, handoff, newGate, openGate, spawn)
 import Runtime.Result (skipEntry)
 import Runtime.SyncPrimitives (Guard, acquire)
 
@@ -52,13 +53,13 @@ selectFlow = modify' . activateFlow
 
 type ActionSite = (Int, Int)
 
-type ActionHook = [ActionSite] -> ActionSite -> Derivation ()
+type ActionHook = String -> [ActionSite] -> ActionSite -> Derivation ()
 
 noActionHook :: ActionHook
-noActionHook _ _ = checkpoint
+noActionHook _ _ _ = checkpoint
 
 scopeActionHook :: ActionHook -> ActionSite -> ActionHook
-scopeActionHook hook site path = hook (site : path)
+scopeActionHook hook site name path = hook name (site : path)
 
 data FlowStep
     = FlowStep String (ActionHook -> Derivation (Maybe FlowStep))
@@ -153,13 +154,80 @@ runJoinedActions baseFlow raceFlow name path site base race = do
     mapM_ awaitGate gate
     selectFlow previous
 
+data ActionPoint = ActionPoint String [ActionSite] ActionSite deriving (Eq)
+
+describePoint :: ActionPoint -> String
+describePoint (ActionPoint name _ (branch, action)) =
+    name ++ " [branch " ++ show branch ++ ", before action " ++ show action ++ "]"
+
+runScheduledJoinedActions :: FlowId -> FlowId -> ActionPoint -> [(ActionPoint, Maybe ActionPoint)]
+                          -> (ActionHook -> Derivation ()) -> (ActionHook -> Derivation ()) -> Derivation ()
+runScheduledJoinedActions baseFlow raceFlow start schedule base race = do
+    previous <- gets activeFlow
+    selectFlow baseFlow
+    gates <- replicateM (length schedule) newGate
+    cuts <- liftIO (newIORef (zip (map fst schedule) gates))
+    slots <- liftIO (newIORef (zip (map snd schedule) gates))
+    finished <- liftIO (newIORef Nothing)
+    let startName = describePoint start
+        raceHook name path site = do
+            pending <- liftIO (readIORef cuts)
+            case pending of
+                (cut, gate) : rest | cut == ActionPoint name path site -> do
+                    liftIO (writeIORef cuts rest)
+                    awaitInsertion gate (skipped (describePoint cut) "base flow cannot reach the planned resumption")
+                _ -> checkpoint
+        runRacing = do
+            race raceHook
+            pending <- liftIO (readIORef cuts)
+            case pending of
+                [] -> pure ()
+                (cut, _) : _ -> skipped (describePoint cut) "race flow did not reach the planned action boundary"
+        resumeAt point = do
+            pending <- liftIO (readIORef slots)
+            case pending of
+                (slot, gate) : rest | slot == point -> do
+                    let name = maybe "base flow completion" describePoint slot
+                    pendingCuts <- liftIO (readIORef cuts)
+                    case [cut | (cut, waiting) <- pendingCuts, waiting == gate] of
+                        cut : _ -> skipped (describePoint cut) "race flow did not pause before its planned resumption"
+                        [] -> pure ()
+                    liftIO (writeIORef slots rest)
+                    reportRace name
+                    openGate gate
+                    handoff
+                    reportResume name
+                    resumeAt point
+                _ -> checkpoint
+        baseHook name path site = do
+            let point = ActionPoint name path site
+            running <- liftIO (readIORef finished)
+            case running of
+                Nothing | point == start -> do
+                    gate <- runRace startName raceFlow runRacing
+                    liftIO (writeIORef finished (Just gate))
+                _ -> resumeAt (Just point)
+    base baseHook
+    running <- liftIO (readIORef finished)
+    case running of
+        Nothing -> skipped startName "base flow did not reach the planned action boundary"
+        Just gate -> do
+            resumeAt Nothing
+            pending <- liftIO (readIORef slots)
+            case pending of
+                [] -> awaitGate gate
+                (Just point, _) : _ -> skipped (describePoint point) "base flow did not reach the planned resumption"
+                (Nothing, _) : _ -> error "unexpected pending resumption at base flow completion"
+    selectFlow previous
+
 insertAtAction :: String -> [ActionSite] -> ActionSite -> (ActionHook -> Derivation a)
                -> (String -> Derivation ()) -> Derivation a
-insertAtAction name path site@(branch, line) action insertRace = do
+insertAtAction name path site action insertRace = do
     reached <- liftIO (newIORef False)
-    let point = name ++ " [branch " ++ show branch ++ ", before action " ++ show line ++ "]"
-        hook currentPath currentSite
-            | currentPath == path && currentSite == site = do
+    let selected = ActionPoint name path site
+        point = describePoint selected
+        hook currentName currentPath currentSite
+            | ActionPoint currentName currentPath currentSite == selected = do
                 alreadyReached <- liftIO (readIORef reached)
                 if alreadyReached then pure () else do
                     liftIO (writeIORef reached True)
