@@ -35,9 +35,24 @@ def check_paths(runs, target, verifier, workers, *, early_release=False):
                 f"{verifier}.check entering ..", "completed successfully",
             )
         prefix = f"{serial}__race_{race}_run__"
-        if not any(contains_in_order(log, events) for name, log in runs.items() if name.startswith(prefix)):
+        interleaved = [log for name, log in runs.items() if name.startswith(prefix)]
+        if not any(contains_in_order(log, events) for log in interleaved):
             print(f"[ FAIL ] expected {race} to interrupt {base} at {point} and reach {events[-1]!r}", file=sys.stderr)
             return False
+
+        if not early_release:
+            resume = "file.write [branch 0, before action 6]"
+            events = (
+                f"[ RACE ] after {point}", f'[ YIELD ] breakhop in ObjectFlow "{race}"',
+                "spinlock.release exited!", "spinlock.acquire exited!", "spinlock.release exited!",
+                f"[ RACE ] after {resume}", f"[ RESUME ] after {resume}", "completed successfully",
+            )
+            if not any(contains_in_order(log, events) for log in interleaved):
+                print(
+                    f"[ FAIL ] expected {race} to reach the planned resumption after {base} releases the lock",
+                    file=sys.stderr,
+                )
+                return False
     return True
 
 

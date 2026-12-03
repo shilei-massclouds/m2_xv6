@@ -188,6 +188,8 @@ runScheduledJoinedActions baseFlow raceFlow start schedule base race = do
             case pending of
                 (slot, gate) : rest | slot == point -> do
                     let name = maybe "base flow completion" describePoint slot
+                    -- A release just before this slot may have made the pending retry possible.
+                    checkpoint
                     pendingCuts <- liftIO (readIORef cuts)
                     case [cut | (cut, waiting) <- pendingCuts, waiting == gate] of
                         cut : _ -> skipped (describePoint cut) "race flow did not pause before its planned resumption"

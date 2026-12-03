@@ -7,7 +7,7 @@ import offset_worker2.spec
 
 file_write:
     entry: verify.start()
-    derivation_order: 2
+    derivation_order: 3
     flows:
         worker1.run: verify.start
         worker2.run: verify.start
