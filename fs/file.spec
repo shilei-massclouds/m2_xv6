@@ -5,20 +5,20 @@ instance: dynamic
 stored_in: file_table.table
 
 props:
-    inode: InodeRef
-    offset: TokenLength
+    inode_ref: InodeRef
+    # Note: TokenLength.Zero is a const in TokenLength
+    offset: TokenLength = TokenLength.Zero
 
 write(text: StringToken) -> ():
     requires:
-        let offset = self.offset
     actions:
-        inode_table[self.inode].write(offset, text)
-        self.offset = addLength(offset, text.len)
+        inode_table[self.inode_ref].write(self.offset, text)
+        self.offset = self.offset + text.len
         ()
     ensures:
 
-read() -> StringToken:
+read(length: TokenLength) -> StringToken:
     requires:
     actions:
-        inode_table[self.inode].read(zeroLength)
+        inode_table[self.inode_ref].read(TokenLength.Zero)
     ensures:

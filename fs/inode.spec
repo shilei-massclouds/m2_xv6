@@ -9,15 +9,16 @@ props:
 
 write(offset: TokenLength, text: StringToken) -> ():
     requires:
-        lengthAtMost(offset, tokenLength(self.content))
+        offset <= self.content.len()
     actions:
-        self.content = writeToken(offset, text, self.content)
+        # Note: I hope that self.content.write will update itself.
+        self.content.write(offset, text)
         ()
     ensures:
 
-read(offset: TokenLength) -> StringToken:
+read(offset: TokenLength, length: TokenLength) -> StringToken:
     requires:
-        lengthAtMost(offset, tokenLength(self.content))
+        offset <= self.content.len()
     actions:
-        readToken(offset, self.content)
+        self.content.read(offset, length)
     ensures:
