@@ -9,10 +9,13 @@ props:
     offset: IntToken = IntToken.Zero
 
 write(text: StringToken) -> ():
+    visibility: TASKPRIVATE_CV
     requires:
         let offset = self.offset
     actions:
+        SpinLock.acquire(self.inode_ref)
         inode_table[self.inode_ref].write(offset, text)
+        SpinLock.release(self.inode_ref)
         self.offset = offset + text.len
         ()
     ensures:
