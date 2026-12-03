@@ -29,6 +29,16 @@ STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
 VALUE_NAMES = {"show", "length", "last", "replicate", "take", "drop", "True", "False", "Nothing", "Just"}
+TOKEN_TYPES = {"StringToken", "TokenLength"}
+TOKEN_CONSTANTS = {"emptyToken", "zeroLength"}
+TOKEN_FUNCTIONS = {
+    "tokenLength": (1, "TokenLength"),
+    "addLength": (2, "TokenLength"),
+    "lengthAtMost": (2, "Bool"),
+    "concatTokens": (1, "StringToken"),
+    "writeToken": (3, "StringToken"),
+    "readToken": (2, "StringToken"),
+}
 LIST_FUNCTIONS = {
     "elemIndex": "Data.List.elemIndex",
     "index_of": "Data.List.elemIndex",
@@ -40,7 +50,7 @@ BINDING_KEYWORDS = {
     "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype",
     "of", "then", "type", "where", "self", "current", "match", "_",
 }
-RESERVED_BINDINGS = BINDING_KEYWORDS | VALUE_NAMES | LIST_FUNCTIONS.keys()
+RESERVED_BINDINGS = BINDING_KEYWORDS | VALUE_NAMES | LIST_FUNCTIONS.keys() | TOKEN_CONSTANTS | TOKEN_FUNCTIONS.keys()
 TOKEN = re.compile(
     QUOTED + rf"|(?P<object>{IDENTIFIER})\.(?P<field>{IDENTIFIER})"
     rf"|(?P<enum>{TYPE_NAME})\.(?:(?P<variant>{TYPE_NAME})(?P<enum_code>\.code\b)?|(?P<decode>decode)\b)"
@@ -152,6 +162,9 @@ def module_name(source):
         "activeFlow",
         "flowStates",
         "spinLocks",
+        "nextTokenId",
+        "freshStringToken",
+        *TOKEN_CONSTANTS,
         "globals",
         "current",
         "flowTarget",

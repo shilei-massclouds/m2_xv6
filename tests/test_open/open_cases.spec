@@ -30,8 +30,8 @@ check_open() -> ():
         existing == 1
         current.ofile[created] == Just(0)
         current.ofile[existing] == Just(1)
-        file_table.table[0] == Just(File(inode, 0))
-        file_table.table[1] == Just(File(inode, 0))
+        file_table.table[0] == Just(File(inode, zeroLength))
+        file_table.table[1] == Just(File(inode, zeroLength))
         CV == (0, 0, 0, 0)
 
 check_inode_allocation() -> ():
@@ -58,18 +58,28 @@ check_file_content() -> ():
         let inode = inode_table.create()
         let first = file_table.alloc(inode)
         let second = file_table.alloc(inode)
-        file_table[first].write("hello")
-        file_table[second].write("HE")
+        let head = StringToken()
+        let tail = StringToken()
+        file_table[first].write(head)
+        file_table[first].write(tail)
+        file_table[second].write(head)
         let content = file_table[first].read()
-        let suffix = inode_table[inode].read(2)
-        let eof = inode_table[inode].read(5)
+        let suffix = inode_table[inode].read(head.len)
+        let eof = inode_table[inode].read(addLength(head.len, tail.len))
+        let replacement = StringToken()
+        inode_table[inode].write(zeroLength, replacement)
+        let overwritten = file_table[second].read()
         ()
     ensures:
-        content == "HEllo"
-        suffix == "llo"
-        eof == ""
-        file_table.table[first] == Just(File(inode, 5))
-        file_table.table[second] == Just(File(inode, 2))
+        head /= tail
+        content == concatTokens([head, tail])
+        suffix == tail
+        eof == emptyToken
+        overwritten /= content
+        lengthAtMost(replacement.len, tokenLength(overwritten))
+        lengthAtMost(tokenLength(content), tokenLength(overwritten))
+        file_table.table[first] == Just(File(inode, addLength(head.len, tail.len)))
+        file_table.table[second] == Just(File(inode, head.len))
 
 check_spin_lock() -> ():
     requires:

@@ -6,19 +6,19 @@ stored_in: file_table.table
 
 props:
     inode: InodeRef
-    offset: Int
+    offset: TokenLength
 
-write(text: String) -> ():
+write(text: StringToken) -> ():
     requires:
         let offset = self.offset
     actions:
         inode_table[self.inode].write(offset, text)
-        self.offset = offset + length(text)
+        self.offset = addLength(offset, text.len)
         ()
     ensures:
 
-read() -> String:
+read() -> StringToken:
     requires:
     actions:
-        inode_table[self.inode].read(0)
+        inode_table[self.inode].read(zeroLength)
     ensures:

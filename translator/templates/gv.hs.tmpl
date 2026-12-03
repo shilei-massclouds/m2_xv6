@@ -3,9 +3,19 @@ module Gv where
 
 import qualified Data.Map.Strict as Map
 import Runtime.Contention (ContentionDomain, ContentionVector$cv_imports, zeroCV)
+import qualified Runtime.StringToken as StringTokens
 $proc_import
 
 data FlowId = EntryFlow | ObjectFlow String | InstanceFlow String Int deriving (Eq, Ord, Show)
+
+type StringToken = StringTokens.StringToken
+type TokenLength = StringTokens.TokenLength
+
+emptyToken :: StringToken
+emptyToken = StringTokens.emptyToken
+
+zeroLength :: TokenLength
+zeroLength = StringTokens.zeroLength
 
 $objects
 
@@ -23,6 +33,7 @@ data RuntimeState = RuntimeState
     , activeFlow :: FlowId
     , flowStates :: Map.Map FlowId FlowLocal
     , spinLocks :: Map.Map String (FlowId, ContentionDomain)
+    , nextTokenId :: Integer
     }
 
 initialGv :: Gv
@@ -34,7 +45,13 @@ initialRuntimeState = RuntimeState
     , activeFlow = EntryFlow
     , flowStates = Map.singleton EntryFlow (initialFlow EntryFlow)
     , spinLocks = Map.empty
+    , nextTokenId = 1
     }
+
+freshStringToken :: RuntimeState -> (StringToken, RuntimeState)
+freshStringToken runtime = (StringTokens.inputToken ident, runtime {nextTokenId = ident + 1})
+  where
+    ident = nextTokenId runtime
 
 activeLocal :: RuntimeState -> FlowLocal
 activeLocal runtime = flowStates runtime Map.! activeFlow runtime

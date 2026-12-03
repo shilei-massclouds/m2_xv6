@@ -284,6 +284,21 @@ The supported operators are `+`, `-`, `*`, `/`, `++`, `==`, `/=`, `<`, `<=`, `>`
 `>=`, `&&`, and `||`. Operation expressions also accept `&` for bitwise AND,
 as in `(omode & OpenFlag.O_CREATE.code) /= 0`. Use parentheses for grouping.
 
+`StringToken` represents string content by the identity and length of its
+input fragments. In `actions`, `let msg = StringToken()` allocates a fresh
+identity and an independent positive length symbol for that execution. Use
+`emptyToken` for empty content and `zeroLength` for an initial offset.
+`msg.len` or `tokenLength(msg)` yields a `TokenLength`.
+`addLength(a, b)` adds lengths, and `lengthAtMost(a, b)` checks whether the
+model can establish that `a` is at most `b` for all input lengths.
+
+`concatTokens([a, b])` joins tokens in order. `readToken(offset, content)`
+returns the suffix, and `writeToken(offset, input, content)` replaces the
+range starting at the offset, extending content as needed. Callers check that
+the offset is within the content or at its end. Reads and writes simplify at
+known fragment boundaries. Other results retain symbolic suffix or overwrite
+expressions. Equality compares the resulting symbolic representation.
+
 `requires` and `ensures` can read `OBJECT.FIELD` from a directly imported
 object. All conditions in a phase read the same `Gv` snapshot. `requires`
 reads it after guard acquisition and before the actions. `ensures` reads it

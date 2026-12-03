@@ -122,14 +122,15 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
             f"{source}:{number}: {target}.{method} expects {len(operation.arguments)} arguments"
         )
     enums = visible_enums(objects[name] for name in imports) if args else {}
+    arguments = [constant_expression(source, number, arg, enums, "Gv.") for arg in args]
     return EntryCall(
         module_name(spec.source),
         f"{target}_{method}",
         f"{target}.{method}",
-        [constant_expression(source, number, arg, enums, "Gv.") for arg in args],
+        arguments,
         tuple(operation.arguments.values()),
         operation.result,
-        bool(enums),
+        bool(enums) or any("Gv." in arg for arg in arguments),
         operation.has_nexthop,
         has_action_boundaries(operation),
         flow_name=target if spec.declares_flow else None,

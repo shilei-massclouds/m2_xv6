@@ -12,6 +12,9 @@ from .spec import (
     LIST_FUNCTIONS,
     OBJECT_CALL,
     RESERVED_BINDINGS,
+    TOKEN_CONSTANTS,
+    TOKEN_FUNCTIONS,
+    TOKEN_TYPES,
     TYPE_NAME,
     VALUE_NAMES,
     VISIBILITIES,
@@ -30,6 +33,7 @@ CURRENT_ASSIGNMENT = re.compile(rf"current\.({IDENTIFIER})\s*=(?!=)\s*(.+)")
 BINDING = rf"({IDENTIFIER})\s*=(?!=)\s*(.+)"
 NAMED_ARGUMENT = re.compile(BINDING)
 RECORD_CONSTRUCTOR = re.compile(rf"({TYPE_NAME})\s*\(.*\)")
+TOKEN_CONSTRUCTOR = re.compile(r"StringToken\s*\(\s*\)")
 FIELD_ACCESS = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})")
 CURRENT_ACCESS = re.compile(rf"current\.{IDENTIFIER}(?:\.{IDENTIFIER})*")
 STORED_CALL = re.compile(rf"({IDENTIFIER})\[(.+)\]\.({IDENTIFIER})\((.*)\)")
@@ -169,6 +173,9 @@ def enum_value(source, number, token, enums, qualifier):
 def constant_expression(source, number, value, enums, qualifier=""):
     pieces = []
     for token in expression_tokens(source, number, value):
+        if token["name"] in TOKEN_CONSTANTS:
+            pieces.append(qualifier + token[0])
+            continue
         if token[0] == "&" or token["member"] or token["field"] or (token["name"] and token["name"] not in VALUE_NAMES):
             raise ValueError(
                 f"{source}:{number}: expected a constant expression, got {token[0]}"
@@ -255,6 +262,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     }
     value_records.update(struct_records)
     imported_types.update(value_records)
+    imported_types.update(TOKEN_TYPES)
 
     local_names = {
         "gv",
@@ -325,6 +333,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     def binding_type(value):
         if value in bindings:
             return binding_types.get(value)
+        if TOKEN_CONSTRUCTOR.fullmatch(value) or value == "emptyToken":
+            return SpecType("StringToken")
+        if value == "zeroLength":
+            return SpecType("TokenLength")
+        function = value.partition("(")[0].strip()
+        if value.endswith(")") and function in TOKEN_FUNCTIONS:
+            return SpecType(TOKEN_FUNCTIONS[function][1])
         if CURRENT_ACCESS.fullmatch(value):
             _, field, *members = value.split(".")
             declaration = current_fields.get(field)
@@ -356,6 +371,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             target, field = access.groups()
             if target in bindings:
                 kind = resolve_alias(binding_types.get(target))
+                if kind == SpecType("StringToken") and field == "len":
+                    return SpecType("TokenLength")
                 _, members = value_records.get(kind.name if kind else None, (None, {}))
             else:
                 owner = object_spec(target)
@@ -476,11 +493,15 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                     text = record_update(target, resolve_alias(binding_types.get(target)), bindings[target])
                 elif target in bindings and not is_call:
                     kind = resolve_alias(binding_types.get(target))
-                    candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
-                    owners = [prefix for prefix, members in candidates if field in members]
-                    if len(owners) != 1:
-                        fail(f"{text} needs a field of an unambiguous imported dynamic type")
-                    text = f"(Gv.{owners[0]}_{field} {bindings[target]})"
+                    if kind == SpecType("StringToken") and field == "len":
+                        qualified_imports.add("Runtime.StringToken")
+                        text = f"(Runtime.StringToken.tokenLength {bindings[target]})"
+                    else:
+                        candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
+                        owners = [prefix for prefix, members in candidates if field in members]
+                        if len(owners) != 1:
+                            fail(f"{text} needs a field of an unambiguous imported dynamic type")
+                        text = f"(Gv.{owners[0]}_{field} {bindings[target]})"
                 else:
                     if target == "self":
                         target, target_spec = object_name, spec
@@ -553,6 +574,20 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                         fail(f"{identifier} expects {len(members)} fields")
                     elif args:
                         text = "(" + " ".join([text, *args]) + ")"
+            elif identifier in TOKEN_CONSTANTS:
+                qualified_imports.add("Gv")
+                text = f"Gv.{identifier}"
+            elif identifier in TOKEN_FUNCTIONS:
+                if not has_postfix("("):
+                    fail(f"expected {identifier}(...)")
+                args = argument_code()
+                arity, _ = TOKEN_FUNCTIONS[identifier]
+                if len(args) != arity:
+                    fail(f"{identifier} expects {arity} arguments")
+                qualified_imports.add("Runtime.StringToken")
+                text = "(" + " ".join([f"Runtime.StringToken.{identifier}", *args]) + ")"
+            elif identifier == "StringToken":
+                fail("StringToken() must be a standalone action or the value of an action binding")
             elif identifier in LIST_FUNCTIONS:
                 text = LIST_FUNCTIONS[identifier]
                 if "." in text:
@@ -657,6 +692,11 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         return ", ".join(guards), reads_state
 
     def render_action(line, branch_index):
+        if TOKEN_CONSTRUCTOR.fullmatch(line.text):
+            state_imports.add("state")
+            qualified_imports.add("Gv")
+            return "state Gv.freshStringToken"
+
         current_assignment = CURRENT_ASSIGNMENT.fullmatch(line.text)
         if current_assignment:
             field, value = current_assignment.groups()
@@ -1100,7 +1140,7 @@ def translate(spec, objects=None, hooked_calls=None):
         for operation in spec.operations.values()
     ]
     scope = visible_specs(spec, objects)
-    type_names = {
+    type_names = TOKEN_TYPES | {
         name for item in scope
         for name in [module_name(item.source), *item.aliases, *item.enums, *item.structs]
     }
@@ -1151,7 +1191,7 @@ def translate_global(source, specs):
     current_initializers = []
     current_fields = current_schema(specs)
     cv_imports = set()
-    runtime_types = ("Gv", "ContentionVector", "FlowId", "FlowLocal", "Current", "RuntimeState")
+    runtime_types = TOKEN_TYPES | {"Gv", "ContentionVector", "FlowId", "FlowLocal", "Current", "RuntimeState"}
     type_owners = dict.fromkeys(runtime_types, source)
     constructors = set(runtime_types) | {"EntryFlow", "ObjectFlow", "InstanceFlow"}
     for spec in specs.values():

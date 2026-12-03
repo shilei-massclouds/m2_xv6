@@ -1,0 +1,88 @@
+module Runtime.StringToken
+    ( StringToken, TokenLength, inputToken, emptyToken, zeroLength
+    , tokenLength, addLength, lengthAtMost, concatTokens, writeToken, readToken
+    ) where
+
+import Data.List (foldl')
+import qualified Data.Map.Strict as Map
+import Numeric.Natural (Natural)
+
+-- Each input symbol denotes an independent positive length.
+data LengthTerm
+    = InputLength Integer
+    | Maximum TokenLength TokenLength
+    | Remaining TokenLength TokenLength
+    deriving (Eq, Ord, Show)
+
+newtype TokenLength = TokenLength (Map.Map LengthTerm Natural)
+    deriving (Eq, Ord, Show)
+
+zeroLength :: TokenLength
+zeroLength = TokenLength Map.empty
+
+termLength :: LengthTerm -> TokenLength
+termLength term = TokenLength (Map.singleton term 1)
+
+addLength :: TokenLength -> TokenLength -> TokenLength
+addLength (TokenLength left) (TokenLength right) = TokenLength (Map.unionWith (+) left right)
+
+-- Prove ordering from shared terms and maxima. A false result means this
+-- comparison could not be established for every assignment of input lengths.
+lengthAtMost :: TokenLength -> TokenLength -> Bool
+lengthAtMost left@(TokenLength lhs) right@(TokenLength rhs)
+    | Map.isSubmapOfBy (<=) lhs rhs = True
+    | [(Maximum x y, 1)] <- Map.toList lhs = lengthAtMost x right && lengthAtMost y right
+    | [(Maximum x y, 1)] <- Map.toList rhs = lengthAtMost left x || lengthAtMost left y
+    | otherwise = False
+
+maxLength :: TokenLength -> TokenLength -> TokenLength
+maxLength left right
+    | lengthAtMost left right = right
+    | lengthAtMost right left = left
+    | otherwise = termLength (Maximum (min left right) (max left right))
+
+data Fragment
+    = Input Integer
+    | Suffix TokenLength StringToken
+    | Overwrite TokenLength StringToken StringToken
+    deriving (Eq, Show)
+
+newtype StringToken = StringToken [(TokenLength, Fragment)]
+    deriving (Eq, Show)
+
+inputToken :: Integer -> StringToken
+inputToken ident = StringToken [(termLength (InputLength ident), Input ident)]
+
+emptyToken :: StringToken
+emptyToken = StringToken []
+
+tokenLength :: StringToken -> TokenLength
+tokenLength (StringToken fragments) = foldl' addLength zeroLength (map fst fragments)
+
+concatTokens :: [StringToken] -> StringToken
+concatTokens tokens = StringToken (concat [fragments | StringToken fragments <- tokens])
+
+splitAtBoundary :: TokenLength -> StringToken -> Maybe (StringToken, StringToken)
+splitAtBoundary offset (StringToken fragments) = split zeroLength [] fragments
+  where
+    split lengthSoFar prefix suffix
+        | offset == lengthSoFar = Just (StringToken (reverse prefix), StringToken suffix)
+    split lengthSoFar prefix (fragment : suffix) =
+        split (addLength lengthSoFar (fst fragment)) (fragment : prefix) suffix
+    split _ _ [] = Nothing
+
+writeToken :: TokenLength -> StringToken -> StringToken -> StringToken
+writeToken offset input content
+    | input == emptyToken = content
+    | Just (prefix, _) <- splitAtBoundary offset content
+    , Just suffix <- if lengthAtMost oldLength end then Just emptyToken
+                     else snd <$> splitAtBoundary end content = concatTokens [prefix, input, suffix]
+    | otherwise = StringToken [(maxLength oldLength end, Overwrite offset input content)]
+  where
+    oldLength = tokenLength content
+    end = addLength offset (tokenLength input)
+
+readToken :: TokenLength -> StringToken -> StringToken
+readToken offset content
+    | Just (_, suffix) <- splitAtBoundary offset content = suffix
+    | otherwise = StringToken [(termLength (Remaining (tokenLength content) offset), Suffix offset content)]

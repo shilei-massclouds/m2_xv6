@@ -5,21 +5,19 @@ stored_in: inode_table.table
 
 props:
     links: Int = 1
-    content: String = ""
+    content: StringToken = emptyToken
 
-write(offset: Int, text: String) -> ():
+write(offset: TokenLength, text: StringToken) -> ():
     requires:
-        0 <= offset
-        offset <= length(self.content)
+        lengthAtMost(offset, tokenLength(self.content))
     actions:
-        self.content = take offset self.content ++ text ++ drop (offset + length(text)) self.content
+        self.content = writeToken(offset, text, self.content)
         ()
     ensures:
 
-read(offset: Int) -> String:
+read(offset: TokenLength) -> StringToken:
     requires:
-        0 <= offset
-        offset <= length(self.content)
+        lengthAtMost(offset, tokenLength(self.content))
     actions:
-        drop offset self.content
+        readToken(offset, self.content)
     ensures:
