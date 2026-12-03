@@ -47,6 +47,12 @@ MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
 CONS_PATTERN = re.compile(rf"\(\s*({IDENTIFIER})\s*:\s*({IDENTIFIER})\s*\)")
 JUST_PATTERN = re.compile(rf"Just\s*\(\s*({IDENTIFIER})\s*\)")
 SYNC_CALL = re.compile(rf"([A-Z][A-Za-z0-9_]*)\.({IDENTIFIER})\((.*)\)")
+LOCK_QUERIES = {"lock_held": "spinLockHeld", "lock_owned": "spinLockOwned"}
+LOCK_ACTIONS = {
+    "claim": "spinLockClaim", "reject_acquire": "spinLockRejectAcquire",
+    "drop": "spinLockDrop", "drop_implicit": "spinLockDropImplicit",
+    "reject_release": "spinLockRejectRelease",
+}
 LOCK_CALL = re.compile(r"(SpinLock|SleepLock)\.(acquire|release)\((.*)\)")
 GUARD_CALL = re.compile(r"([A-Z][A-Za-z0-9_]*)\(\s*self\s*\)")
 CV_CONDITION = re.compile(r"CV\s*==\s*\(" + ",".join([r"\s*(-?[0-9]+)\s*"] * 4) + r"\)")
@@ -684,6 +690,15 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             elif identifier in TOKEN_CONSTANTS:
                 qualified_imports.add("Gv")
                 text = f"Gv.{identifier}"
+            elif identifier in LOCK_QUERIES and object_name == "spinlock":
+                if not has_postfix("("):
+                    fail(f"expected {identifier}(ref)")
+                args = argument_code()
+                if len(args) != 1:
+                    fail(f"{identifier} expects one lock target")
+                reads_state = True
+                qualified_imports.add("Runtime.SyncPrimitives")
+                text = f"(Runtime.SyncPrimitives.{LOCK_QUERIES[identifier]} {args[0]} {snapshot or 'gv'})"
             elif identifier in TOKEN_FUNCTIONS:
                 if not has_postfix("("):
                     fail(f"expected {identifier}(...)")
@@ -864,6 +879,16 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 expression=rendered,
             )
 
+        lock_action = SYNC_CALL.fullmatch(line.text)
+        if lock_action and lock_action[1] == "LockState" and object_name == "spinlock":
+            method, parameters = lock_action.groups()[1:]
+            args = call_arguments(source, line.number, parameters)
+            if method not in LOCK_ACTIONS or len(args) != 1:
+                raise ValueError(f"{source}:{line.number}: invalid LockState operation")
+            ref, _ = expression(line, args[0], self_at("gv"))
+            qualified_imports.add("Runtime.SyncPrimitives")
+            return f"Runtime.SyncPrimitives.{LOCK_ACTIONS[method]} ({ref})"
+
         lock_call = LOCK_CALL.fullmatch(line.text)
         if lock_call:
             lock, method, parameters = lock_call.groups()
@@ -871,14 +896,20 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             if len(args) != 1:
                 raise ValueError(f"{source}:{line.number}: {lock}.{method} expects one lock target")
             ref = args[0]
-            primitive = lock[0].lower() + lock[1:] + method.capitalize()
-            qualified_imports.add("Runtime.SyncPrimitives")
-            invocation = f"Runtime.SyncPrimitives.{primitive}"
+            if lock == "SpinLock":
+                model = object_spec("spinlock")
+                if model is None:
+                    raise ValueError(f"{source}:{line.number}: SpinLock needs a direct import of spinlock.spec")
+                module = module_name(model.source)
+                qualified_imports.add(module)
+                operation_name = "release_self" if ref == "self" and not stored and method == "release" else method
+                invocation = f"{module}.spinlock_{operation_name}"
+            else:
+                qualified_imports.add("Runtime.SyncPrimitives")
+                invocation = f"Runtime.SyncPrimitives.sleepLock{method.capitalize()}"
             if ref == "self":
                 if stored:
                     return f"{invocation} {instance_target}"
-                if primitive == "spinLockRelease":
-                    invocation += "Self"
                 if dynamic:
                     state_imports.add("gets")
                     qualified_imports.add("Gv")
@@ -954,12 +985,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 parameters.insert(0, f"(OperationHooks.scopeActionHook actionHook ({branch_index}, {line.number}))")
                 if method_signature.has_nexthop:
                     function += "'step"
-                    parameters.insert(1, f"({module_prefix}followHops id)")
+                    index = f" {parameters[1]}" if target_spec.stored_in else ""
+                    parameters.insert(1, f"({module_prefix}followHops{index} id)")
                 else:
                     function += "'actions"
             invocation = " ".join([function, *parameters])
             if hooked and method_signature.has_nexthop:
-                invocation = f"fst <$> {invocation}"
+                invocation = f"OperationHooks.finishCall =<< {invocation}"
             if any(reads_state for _, reads_state in rendered_args):
                 state_imports.add("get")
                 return rf"get >>= \gv -> {invocation}"
@@ -1057,7 +1089,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         branch_result = "result"
         hop_snapshot = False
         if has_nexthop:
-            hop = "Nothing"
+            hop = call_resume = "Nothing"
             if branch.nexthop is not None:
                 target = branch.nexthop
                 args = []
@@ -1065,8 +1097,18 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                     code, reads = contract_expression(Line(target.number, 4, arg), arg, "after")
                     args.append(f"({code})")
                     hop_snapshot |= reads
-                hop = f"Just (hopTo_{target.method} hops{''.join(' ' + arg for arg in args)})"
-            branch_result = f"(result, {hop})"
+                arguments_code = "".join(" " + arg for arg in args)
+                step = f"hopTo_{target.method} hops{arguments_code}"
+                if target.breaks:
+                    step = f"OperationHooks.FlowBreak ({step})"
+                    receiver = " receiverIndex" if stored else " receiver" if dynamic and not active_proc else ""
+                    call = f"{object_name}_{target.method}{receiver}{arguments_code}"
+                    target_result = spec.operations[target.method].result
+                    if resolve_alias(target_result) != resolve_alias(operation.result):
+                        call = f"result <$ {call}"
+                    call_resume = f"Just ({call})"
+                hop = f"Just ({step})"
+            branch_result = f"(OperationHooks.OperationResult result ({hop}) ({call_resume}))"
         ensures_definition = ""
         if branch.ensures:
             checks, declarations, reads_after = conditions(branch.ensures, "after")
@@ -1150,7 +1192,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         argument_types.insert(0, own_module)
         binding_args.insert(0, "receiver")
     result_type = operation.result.render(type_reference)
-    public_signature = " -> ".join([*argument_types, f"StateT RuntimeState IO {result_type}"])
+    public_signature = " -> ".join([*argument_types, f"Derivation {result_type}"])
     binding_args = "".join(f" {arg}" for arg in binding_args)
     exports = f"{name}, {query_name}" if operation.query else name
     wrapper = ""
@@ -1162,9 +1204,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
         prefix = f" {action_hook} hops"
         signature = " -> ".join([
             "OperationHooks.ActionHook", "HopHandlers", *argument_types,
-            f"StateT RuntimeState IO ({result_type}, Maybe OperationHooks.FlowStep)",
+            f"Derivation (OperationHooks.OperationResult {result_type})",
         ])
-        invocation = f"fst <$> {implementation} OperationHooks.noActionHook (followHops id){binding_args}"
+        receiver = " receiverIndex" if stored else " receiver" if dynamic and not active_proc else ""
+        invocation = f"OperationHooks.finishCall =<< {implementation} OperationHooks.noActionHook (followHops{receiver} id){binding_args}"
     elif has_boundaries:
         implementation = f"{name}'actions"
         prefix = f" {action_hook}"
@@ -1213,6 +1256,8 @@ def render_hop_handlers(spec, qualified_imports, type_names):
     own_name = spec.source.stem
     fields = []
     defaults = []
+    receiver = " receiverIndex" if spec.stored_in else " receiver" if spec.instance == "dynamic" and own_name != "proc" else ""
+    receiver_type = "Int -> " if spec.stored_in else f"{module_name(spec.source)} -> " if receiver else ""
     for name in targets:
         operation = spec.operations[name]
         args = [f"arg{index}" for index in range(len(operation.arguments))]
@@ -1223,17 +1268,19 @@ def render_hop_handlers(spec, qualified_imports, type_names):
         fields.append(f"hopTo_{name} :: " + " -> ".join([*types, "OperationHooks.FlowStep"]))
         binding = f"{own_name}_{name}"
         hook = "actionHook" if has_action_boundaries(operation) else "_actionHook"
+        receiver_args = [receiver.strip()] if receiver else []
         if operation.has_nexthop:
-            invocation = "snd <$> " + " ".join([binding + "'step", hook, "hops", *args])
+            invocation = "snd . OperationHooks.flowResult <$> " + " ".join([binding + "'step", hook, "hops", *receiver_args, *args])
         elif has_action_boundaries(operation):
-            invocation = "Nothing <$ " + " ".join([binding + "'actions", hook, *args])
+            invocation = "Nothing <$ " + " ".join([binding + "'actions", hook, *receiver_args, *args])
         else:
-            invocation = "Nothing <$ " + " ".join([binding, *args])
+            invocation = "Nothing <$ " + " ".join([binding, *receiver_args, *args])
         callback = ("\\" + " ".join(args) + " -> ") if args else ""
         label = haskell_string(f"{own_name}.{name}")
         defaults.append(f"hopTo_{name} = {callback}OperationHooks.FlowStep {label} (\\{hook} -> {invocation})")
     return load_template("hop-handlers", fragment=True).substitute(
-        fields="\n    , ".join(fields), defaults="\n        , ".join(defaults)
+        fields="\n    , ".join(fields), defaults="\n        , ".join(defaults),
+        receiver=receiver, receiver_type=receiver_type,
     )
 
 
@@ -1246,7 +1293,7 @@ def translate(spec, objects=None, hooked_calls=None):
         return load_template("type-only").substitute(
             source=spec.source.name, module=module, type_exports=type_exports
         )
-    state_imports = {"StateT"}
+    state_imports = set()
     qualified_imports = set()
     current_fields = current_schema(objects)
     hooked_calls = hooked_calls or {}
@@ -1288,7 +1335,9 @@ def translate(spec, objects=None, hooked_calls=None):
         type_exports=type_exports,
         exports=", ".join(exports),
         operation_hook="withFlowOperation" if spec.instance == "dynamic" and not spec.stored_in else "withOperation",
-        state_imports=", ".join(sorted(state_imports)),
+        state_imports=f"import Control.Monad.State.Strict ({', '.join(sorted(state_imports))})\n" if state_imports else "",
+        runtime_state="RuntimeState, " if any(operation.query for operation in spec.operations.values())
+        or spec.stored_in else "",
         qualified_imports="".join(
             f"\nimport qualified {name}"
             for name in sorted(qualified_imports - {module})

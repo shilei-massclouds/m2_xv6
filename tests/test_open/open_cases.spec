@@ -1,3 +1,4 @@
+import ../../sync/spinlock.spec
 import ../../fs/file.spec
 import ../../fs/file_table.spec
 import ../../fs/inode_table.spec

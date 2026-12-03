@@ -259,6 +259,14 @@ a method on the same object. When a flow reaches the method, it follows the sele
 from that method when the generated program names it as the boundary. Calls in
 `actions` execute one method and receive its declared result.
 
+`breakhop: method(args)` declares a next hop and gives the derivation scheduler
+one opportunity to advance another flow after the branch completes. The
+scheduler resumes the saved next hop with its original arguments. A nested call
+preserves its caller's local bindings and snapshots across the switch. A target
+with the same result type supplies the value to the caller when it returns.
+A call keeps its original result when the target has a different result type.
+The derivation reports an error if it exceeds 1024 `breakhop` events.
+
 Use `match(value, pattern)` in `requires` for `[]`, `(x:xs)`, `Nothing`, or
 `Just(x)`. Evaluate requirements in source order against the entry snapshot.
 Variables bound by a pattern are available in later requirements, actions,
@@ -416,10 +424,13 @@ lock, or `SleepLock.acquire(ref)` and `SleepLock.release(ref)` for an explicit
 sleep lock. A reference has a named `Int` type such as `InodeRef`. For a stored
 object, the lock and the method entrance use the same target, such as `inode[0]`
 for an `InodeRef` with index zero. `self` identifies the current object.
-An explicit spin lock adjusts the CV as `GuardSpinLock` does and retains its
-owning flow across method returns. Acquiring a held spin lock or releasing one
-owned by another flow aborts derivation. `SpinLock.release(self)` also supports
-the preloaded remote protection used on process entry.
+Import `sync/spinlock.spec` from any spec that uses `SpinLock`. An explicit spin
+lock adjusts the CV as `GuardSpinLock` does and retains its owning flow across
+method returns. When another flow holds the lock, the model uses `breakhop` to
+retry the acquisition after giving the scheduler a chance to advance the owner.
+Acquiring a lock already owned by the current flow or releasing another flow's
+lock aborts derivation. `SpinLock.release(self)` also supports the preloaded
+remote protection used on process entry.
 
 `SleepLock.acquire(ref)` decrements `localTasks` and `remoteTasks` in the active
 flow's CV and pushes protection for `ref` onto both stacks. `SleepLock.release(ref)`

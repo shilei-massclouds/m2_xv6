@@ -19,7 +19,7 @@ STORED_IN = re.compile(rf"stored_in:\s*({IDENTIFIER})\.({IDENTIFIER})")
 OPERATION = re.compile(rf"(?:(query)\s+)?({IDENTIFIER})\((.*)\)\s*->\s*(.+):")
 METHOD_NAME = rf"({IDENTIFIER})\.({IDENTIFIER})"
 OBJECT_CALL = re.compile(rf"{METHOD_NAME}\((.*)\)")
-NEXT_HOP = re.compile(rf"nexthop:\s*(?:self\.)?({IDENTIFIER})\((.*)\)")
+NEXT_HOP = re.compile(rf"(nexthop|breakhop):\s*(?:self\.)?({IDENTIFIER})\((.*)\)")
 VISIBILITIES = {
     "FULLSCOPE_CV": "fullScopeCV",
     "CPUSCOPE_CV": "cpuScopeCV",
@@ -83,6 +83,7 @@ class NextHop:
     method: str
     arguments: list[str]
     number: int
+    breaks: bool = False
 
 
 @dataclass
@@ -302,11 +303,11 @@ def parse_spec(source, *, abstract=False):
         actions = section("actions:")
         ensures = section("ensures:")
         hop = None
-        if index < len(lines) and lines[index].indent == 4 and lines[index].text.startswith("nexthop:"):
-            target, number = take(4, NEXT_HOP, "nexthop: method(...) on the same object")
+        if index < len(lines) and lines[index].indent == 4 and lines[index].text.startswith(("nexthop:", "breakhop:")):
+            target, number = take(4, NEXT_HOP, "nexthop: or breakhop: followed by method(...) on the same object")
             if query:
-                raise ValueError(f"{source}:{number}: a query cannot declare a nexthop")
-            hop = NextHop(target[1], call_arguments(source, number, target[2]), number)
+                raise ValueError(f"{source}:{number}: a query cannot declare a {target[1]}")
+            hop = NextHop(target[2], call_arguments(source, number, target[3]), number, target[1] == "breakhop")
         return Branch(requires, actions, ensures, hop)
 
     def metadata(indentation, headings):
@@ -478,8 +479,6 @@ def parse_spec(source, *, abstract=False):
             branches.append(branch(query))
         if instance == "dynamic" and query:
             raise ValueError(f"{source}:{number}: dynamic methods do not support query")
-        if stored_in and any(arm.nexthop for arm in branches):
-            raise ValueError(f"{source}:{number}: stored instance operations cannot declare a nexthop")
         operations[name] = Operation(
             source, name, query is not None, arguments, parse_type(source, number, result),
             visibility, guards, protected_by, branches,
@@ -496,7 +495,7 @@ def parse_spec(source, *, abstract=False):
             target = operations.get(hop.method)
             if target is None or len(target.arguments) != len(hop.arguments):
                 raise ValueError(
-                    f"{operation.source}:{hop.number}: nexthop {hop.method} must match a method on the same object"
+                    f"{operation.source}:{hop.number}: {'breakhop' if hop.breaks else 'nexthop'} {hop.method} must match a method on the same object"
                 )
     return ObjectSpec(
         source,

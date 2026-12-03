@@ -105,3 +105,31 @@ cycle_third() -> ():
         ()
     ensures:
     nexthop: cycle_first()
+
+
+call_with_breakhop() -> ():
+    requires:
+        let before = self.selected
+    actions:
+        let value = self.retry(0)
+        ()
+    ensures:
+        before == 0
+        value == 42
+        self.selected == 42
+
+retry(value: Int) -> Int:
+    requires:
+        value == 0
+    actions:
+        value
+    ensures:
+        self.selected == 0
+    breakhop: retry(42)
+
+    requires:
+        value == 42
+    actions:
+        self.selected = value
+    ensures:
+        self.selected == 42

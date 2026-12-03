@@ -1,3 +1,4 @@
+import ../sync/spinlock.spec
 import ../kernel/first_proc_flag.spec
 import ../kernel/trap_abi.spec
 import ../kernel/usertrap.spec

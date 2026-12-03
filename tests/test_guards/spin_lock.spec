@@ -1,3 +1,4 @@
+import ../../sync/spinlock.spec
 import worker.spec
 import atomic.spec
 

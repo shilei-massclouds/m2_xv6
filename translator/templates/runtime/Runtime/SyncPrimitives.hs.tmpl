@@ -1,9 +1,9 @@
 module Runtime.SyncPrimitives
     ( Guard(acquire)
     , guardSpinLock
-    , spinLockAcquire
-    , spinLockRelease
-    , spinLockReleaseSelf
+    , spinLockHeld, spinLockOwned
+    , spinLockClaim, spinLockDrop, spinLockDropImplicit
+    , spinLockRejectAcquire, spinLockRejectRelease
     , sleepLockAcquire
     , sleepLockRelease
     , guardSmpAtomic
@@ -15,36 +15,37 @@ module Runtime.SyncPrimitives
     , remoteCpusEnable
     ) where
 
-import Control.Monad.State.Strict (StateT, gets, modify')
+import Control.Monad.State.Strict (gets, modify')
 import qualified Data.Map.Strict as Map
-import Gv (FlowId, RuntimeState(activeFlow, spinLocks), cv, setCV)
+import Gv (RuntimeState(activeFlow, spinLocks), cv, setCV)
+import Runtime.Derivation (Derivation)
 import Runtime.Contention (ContentionDomain, ContentionVector(..), Protection(..), expose, protect, unprotect)
 
 -- Acquiring a guard returns the action that releases it.
-newtype Guard = Guard {acquire :: StateT RuntimeState IO (StateT RuntimeState IO ())}
+newtype Guard = Guard {acquire :: Derivation (Derivation ())}
 
 -- Evaluate the vector here so invalid stack updates fail at the primitive call.
-updateCV :: (ContentionVector -> ContentionVector) -> StateT RuntimeState IO ()
+updateCV :: (ContentionVector -> ContentionVector) -> Derivation ()
 updateCV update = modify' $ \gv ->
     let updated = update (cv gv)
     in updated `seq` setCV updated gv
 
-localIrqEnable :: StateT RuntimeState IO ()
+localIrqEnable :: Derivation ()
 localIrqEnable = updateCV $ \current -> current {localIrq = expose (localIrq current)}
 
-localIrqDisable :: StateT RuntimeState IO ()
+localIrqDisable :: Derivation ()
 localIrqDisable = updateCV $ \current -> current {localIrq = protect Global (localIrq current)}
 
-preemptionEnable :: StateT RuntimeState IO ()
+preemptionEnable :: Derivation ()
 preemptionEnable = updateCV $ \current -> current {localTasks = expose (localTasks current)}
 
-preemptionDisable :: StateT RuntimeState IO ()
+preemptionDisable :: Derivation ()
 preemptionDisable = updateCV $ \current -> current {localTasks = protect Global (localTasks current)}
 
-localMultiTasksEnable :: StateT RuntimeState IO ()
+localMultiTasksEnable :: Derivation ()
 localMultiTasksEnable = preemptionEnable
 
-remoteCpusEnable :: StateT RuntimeState IO ()
+remoteCpusEnable :: Derivation ()
 remoteCpusEnable = updateCV $ \current -> current
     { remoteIrq = expose (remoteIrq current)
     , remoteTasks = expose (remoteTasks current)
@@ -72,42 +73,46 @@ restoreSpinLock target savedIrq current = (popSpinLock target current)
     , localTasks = expose (localTasks current)
     }
 
-lockBusy :: String -> String -> FlowId -> a
-lockBusy kind target owner = error (kind ++ " " ++ target ++ " is already held by " ++ show owner)
+spinLockHeld :: String -> RuntimeState -> Bool
+spinLockHeld target = Map.member target . spinLocks
 
-lockNotOwned :: String -> String -> FlowId -> a
-lockNotOwned kind target flow = error (kind ++ " " ++ target ++ " is not held by " ++ show flow)
+spinLockOwned :: String -> RuntimeState -> Bool
+spinLockOwned target runtime =
+    (fst <$> Map.lookup target (spinLocks runtime)) == Just (activeFlow runtime)
 
-spinLockAcquire :: String -> StateT RuntimeState IO ()
-spinLockAcquire target = modify' $ \runtime ->
-    case Map.lookup target (spinLocks runtime) of
-        Just (owner, _) -> lockBusy "SpinLock" target owner
-        Nothing ->
-            let current = cv runtime
-                updated = pushSpinLock target current
-                held = Map.insert target (activeFlow runtime, localIrq current) (spinLocks runtime)
-            in updated `seq` setCV updated (runtime {spinLocks = held})
+spinLockClaim :: String -> Derivation ()
+spinLockClaim target = modify' $ \runtime ->
+    let current = cv runtime
+        updated = pushSpinLock target current
+        held = Map.insert target (activeFlow runtime, localIrq current) (spinLocks runtime)
+    in updated `seq` setCV updated (runtime {spinLocks = held})
 
-spinLockRelease :: String -> StateT RuntimeState IO ()
-spinLockRelease target = modify' $ \runtime ->
-    case Map.lookup target (spinLocks runtime) of
-        Just (owner, savedIrq) | owner == activeFlow runtime ->
-            let updated = restoreSpinLock target savedIrq (cv runtime)
-            in updated `seq` setCV updated (runtime {spinLocks = Map.delete target (spinLocks runtime)})
-        _ -> lockNotOwned "SpinLock" target (activeFlow runtime)
+spinLockDrop :: String -> Derivation ()
+spinLockDrop target = modify' $ \runtime ->
+    let (_, savedIrq) = spinLocks runtime Map.! target
+        updated = restoreSpinLock target savedIrq (cv runtime)
+    in updated `seq` setCV updated (runtime {spinLocks = Map.delete target (spinLocks runtime)})
 
-spinLockReleaseSelf :: String -> StateT RuntimeState IO ()
-spinLockReleaseSelf target = do
-    explicit <- gets (Map.member target . spinLocks)
-    if explicit then spinLockRelease target else updateCV (popSpinLock target)
+spinLockDropImplicit :: String -> Derivation ()
+spinLockDropImplicit = updateCV . popSpinLock
 
-sleepLockAcquire :: String -> StateT RuntimeState IO ()
+spinLockRejectAcquire :: String -> Derivation ()
+spinLockRejectAcquire target = do
+    owner <- gets activeFlow
+    error ("SpinLock " ++ target ++ " is already held by " ++ show owner)
+
+spinLockRejectRelease :: String -> Derivation ()
+spinLockRejectRelease target = do
+    flow <- gets activeFlow
+    error ("SpinLock " ++ target ++ " is not held by " ++ show flow)
+
+sleepLockAcquire :: String -> Derivation ()
 sleepLockAcquire = updateSleepLock protect
 
-sleepLockRelease :: String -> StateT RuntimeState IO ()
+sleepLockRelease :: String -> Derivation ()
 sleepLockRelease = updateSleepLock unprotect
 
-updateSleepLock :: (Protection -> ContentionDomain -> ContentionDomain) -> String -> StateT RuntimeState IO ()
+updateSleepLock :: (Protection -> ContentionDomain -> ContentionDomain) -> String -> Derivation ()
 updateSleepLock adjust target = updateCV $ \current -> current
     { localTasks = adjust protection (localTasks current)
     , remoteTasks = adjust protection (remoteTasks current)

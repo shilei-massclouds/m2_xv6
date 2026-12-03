@@ -22,12 +22,24 @@ def main():
             print(f"[ FAIL ] expected {serial} to complete successfully", file=sys.stderr)
             return 1
         races = [log for name, log in runs.items() if name.startswith(f"{serial}__race_{race}_run__")]
-        if not any(
-            "[ RACE ] after inode.write [branch 0, before action 2]" in log
-            and "received expected error: SpinLock inode[0] is already held" in log
-            for log in races
-        ):
-            print(f"[ FAIL ] expected {race} to reach the held inode lock during {base}'s write", file=sys.stderr)
+        point = "inode.write [branch 0, before action 2]"
+        lock_events = (
+            f"[ RACE ] after {point}", f'{race}.run entering ..',
+            f'[ YIELD ] breakhop in ObjectFlow "{race}"', f"[ RESUME ] after {point}",
+            "spinlock.release exited!", "spinlock.acquire exited!", f"{race}.run exited!",
+            "verify.check entering ..", "condition: writtenOffset == expectedLen",
+        )
+        for log in races:
+            offset = 0
+            for event in lock_events:
+                offset = log.find(event, offset)
+                if offset < 0:
+                    break
+                offset += len(event)
+            else:
+                break
+        else:
+            print(f"[ FAIL ] expected {race} to yield, acquire the released lock, and finish", file=sys.stderr)
             return 1
         point = "file.write [branch 0, before action 4]"
         for log in races:

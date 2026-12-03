@@ -1,8 +1,8 @@
 ${pragma}-- Generated from $source
 module $module ($type_exports, $exports) where
 
-import Control.Monad.State.Strict ($state_imports)
-import Gv (RuntimeState, $type_exports)$qualified_imports
+${state_imports}import Runtime.Derivation (Derivation)
+import Gv ($runtime_state$type_exports)$qualified_imports
 import OperationHooks ($operation_hook)
 
 $defaults$operations

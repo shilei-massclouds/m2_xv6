@@ -441,13 +441,14 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
             name = qualified(call, call.binding + "'step")
             follow = qualified(call, "followHops")
             invocation = " ".join([name, "_actionHook", f"({follow} id)", *args])
-            return f"(fst <$> {invocation})"
+            return f"(OperationHooks.finishCall =<< {invocation})"
         elif (flow and call.has_action_boundaries) or nested_hook:
             name = qualified(call, call.binding + "'actions")
             args = ["_actionHook", *args]
         else:
             name = qualified(call, call.binding)
-        return " ".join([name, *args])
+        invocation = " ".join([name, *args])
+        return f"(OperationHooks.flowResult <$> {invocation})" if handlers is not None else invocation
 
     def stage_label(name):
         return haskell_string(f"proc.{name.rsplit('.', 1)[-1]}" if ".curr_proc." in name else name)
@@ -632,7 +633,6 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
         f"import qualified {module} ({', '.join(sorted(bindings))})"
         for module, bindings in imports.items()
     )
-    returns_unit = uses_flow or segments[-1].call.result.name == "()"
     uses_enums = any(segment.call.uses_enums for segment in segments)
     operator_imports = set().union(*(segment.call.operator_imports for segment in all_segments))
     uses_numeric_operators = "Runtime.IntToken" in operator_imports
@@ -662,9 +662,8 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
         gv_imports="FlowId(..), initialRuntimeState" if selects_flow else "initialRuntimeState",
         state_imports=", gets" if selects_proc else "",
         qualified_gv_import="import qualified Gv\n" if uses_enums or selects_proc else "",
-        flow_import=f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "",
-        void_import="" if returns_unit else "import Control.Monad (void)\n",
-        void_call="" if returns_unit else "void $ ",
+        flow_import=(f"import OperationHooks ({', '.join(hook_imports)})\n" if hook_imports else "")
+        + ("import qualified OperationHooks\n" if uses_flow else ""),
         result_imports="ExpectedResult(..), checkResult" if program.expected_results else "runEntry",
         run_entry=run_entry,
     )

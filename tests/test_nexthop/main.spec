@@ -35,3 +35,13 @@ cycle_finishes_with_raised_limit:
     entry: probe.cycle_first()
     recursion_limit: 2
     expect_result: Ok
+
+
+nested_breakhop_returns_resumed_value:
+    entry: probe.call_with_breakhop()
+    expect_result: Ok
+
+follows_breakhop_at_flow_boundary:
+    entry: probe.retry(0)
+    recursion_limit: 2
+    expect_result: Ok

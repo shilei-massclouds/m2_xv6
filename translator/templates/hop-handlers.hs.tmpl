@@ -2,8 +2,8 @@ data HopHandlers = HopHandlers
     { $fields
     }
 
-followHops :: (HopHandlers -> HopHandlers) -> HopHandlers
-followHops override = hops
+followHops :: ${receiver_type}(HopHandlers -> HopHandlers) -> HopHandlers
+followHops$receiver override = hops
   where
     hops = override HopHandlers
         { $defaults

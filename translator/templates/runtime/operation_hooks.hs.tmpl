@@ -1,20 +1,23 @@
 module OperationHooks
     ( withOperation, withFlowOperation, selectFlow
     , ActionHook, noActionHook, scopeActionHook, FlowStep(..)
+    , OperationResult(..), flowResult, finishCall
     , runFlow, runInterleaved, runInterleavedActions, runJoinedActions, runScheduled
     ) where
 
 import Control.Exception (throwIO)
+import Control.Monad (replicateM)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.State.Strict (StateT, gets, modify')
+import Control.Monad.State.Strict (gets, modify')
 import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import Gv (FlowId, RuntimeState, activeFlow, activateFlow, cv, flowTarget)
+import Gv (FlowId, activeFlow, activateFlow, cv, flowTarget)
 import Runtime.Contention (Visibility, contentionViolation, formatCVRows)
+import Runtime.Derivation (Derivation, Gate, awaitGate, breakHere, checkpoint, handoff, newGate, openGate, spawn)
 import Runtime.Result (skipEntry)
 import Runtime.SyncPrimitives (Guard, acquire)
 
-enter :: String -> String -> Visibility -> [Guard] -> [String] -> StateT RuntimeState IO [StateT RuntimeState IO ()]
+enter :: String -> String -> Visibility -> [Guard] -> [String] -> Derivation [Derivation ()]
 enter object name visibility guards protectedBy = do
     releases <- mapM acquire guards
     current <- gets cv
@@ -24,81 +27,95 @@ enter object name visibility guards protectedBy = do
             ((name ++ " entering ..") : formatCVRows current visibility)
     pure releases
 
-exit :: String -> [StateT RuntimeState IO ()] -> StateT RuntimeState IO ()
+exit :: String -> [Derivation ()] -> Derivation ()
 exit name releases = do
     sequence_ (reverse releases)
     liftIO $ putStrLn (name ++ " exited!")
 
-withOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT RuntimeState IO a -> StateT RuntimeState IO a
+withOperation :: String -> String -> Visibility -> [Guard] -> [String] -> Derivation a -> Derivation a
 withOperation object operation = runOperation (object ++ "." ++ operation) object
 
-withFlowOperation :: String -> String -> Visibility -> (String -> [Guard]) -> [String] -> StateT RuntimeState IO a -> StateT RuntimeState IO a
+withFlowOperation :: String -> String -> Visibility -> (String -> [Guard]) -> [String] -> Derivation a -> Derivation a
 withFlowOperation object operation visibility guards protectedBy action = do
     target <- gets (flowTarget . activeFlow)
     runOperation (object ++ "." ++ operation) target visibility (guards target) protectedBy action
 
-runOperation :: String -> String -> Visibility -> [Guard] -> [String] -> StateT RuntimeState IO a -> StateT RuntimeState IO a
+runOperation :: String -> String -> Visibility -> [Guard] -> [String] -> Derivation a -> Derivation a
 runOperation name target visibility guards protectedBy action = do
     releases <- enter target name visibility guards protectedBy
     result <- action
     exit name releases
     pure result
 
-selectFlow :: FlowId -> StateT RuntimeState IO ()
+selectFlow :: FlowId -> Derivation ()
 selectFlow = modify' . activateFlow
 
 type ActionSite = (Int, Int)
 
-type ActionHook = [ActionSite] -> ActionSite -> StateT RuntimeState IO ()
+type ActionHook = [ActionSite] -> ActionSite -> Derivation ()
 
 noActionHook :: ActionHook
-noActionHook _ _ = pure ()
+noActionHook _ _ = checkpoint
 
 scopeActionHook :: ActionHook -> ActionSite -> ActionHook
 scopeActionHook hook site path = hook (site : path)
 
 data FlowStep
-    = FlowStep String (ActionHook -> StateT RuntimeState IO (Maybe FlowStep))
+    = FlowStep String (ActionHook -> Derivation (Maybe FlowStep))
     | FlowFork (Maybe FlowStep) (Maybe FlowStep)
-    | FlowChoice (StateT RuntimeState IO (Maybe FlowStep))
+    | FlowChoice (Derivation (Maybe FlowStep))
+    | FlowBreak FlowStep
+
+data OperationResult a = OperationResult a (Maybe FlowStep) (Maybe (Derivation a))
+
+flowResult :: OperationResult a -> (a, Maybe FlowStep)
+flowResult (OperationResult value next _) = (value, next)
+
+finishCall :: OperationResult a -> Derivation a
+finishCall (OperationResult _ _ (Just resume)) = breakHere >> resume
+finishCall (OperationResult value _ Nothing) = pure value
 
 type Visits = Map.Map String Integer
 
-advance :: Integer -> Visits -> String -> (ActionHook -> StateT RuntimeState IO (Maybe FlowStep))
-        -> StateT RuntimeState IO (Visits, Maybe FlowStep)
+advance :: Integer -> Visits -> String -> (ActionHook -> Derivation (Maybe FlowStep))
+        -> Derivation (Visits, Maybe FlowStep)
 advance limit visits name action = advanceWith limit visits name (action noActionHook)
 
-advanceWith :: Integer -> Visits -> String -> StateT RuntimeState IO (Maybe FlowStep)
-        -> StateT RuntimeState IO (Visits, Maybe FlowStep)
+advanceWith :: Integer -> Visits -> String -> Derivation (Maybe FlowStep)
+        -> Derivation (Visits, Maybe FlowStep)
 advanceWith limit visits name action
     | count >= limit =
         error ("recursion limit reached before " ++ name ++ " (limit: " ++ show limit ++ ")")
     | otherwise = do
         next <- action
+        case next of
+            Just (FlowBreak _) -> pure ()
+            _ -> checkpoint
         pure (Map.insert name (count + 1) visits, next)
   where
     count = Map.findWithDefault 0 name visits
 
-runFrom :: Integer -> Visits -> Maybe FlowStep -> StateT RuntimeState IO ()
+runFrom :: Integer -> Visits -> Maybe FlowStep -> Derivation ()
 runFrom _ _ Nothing = pure ()
 runFrom limit visits (Just (FlowStep name action)) = do
     (updated, next) <- advance limit visits name action
     runFrom limit updated next
 runFrom limit visits (Just (FlowChoice choose)) = choose >>= runFrom limit visits
+runFrom limit visits (Just (FlowBreak next)) = breakHere >> runFrom limit visits (Just next)
 runFrom _ _ (Just (FlowFork _ _)) = error "unexpected fork in flow"
 
-runFlow :: Integer -> FlowStep -> StateT RuntimeState IO ()
+runFlow :: Integer -> FlowStep -> Derivation ()
 runFlow limit = runFrom limit Map.empty . Just
 
-runInterleaved :: Integer -> String -> Integer -> FlowStep -> StateT RuntimeState IO ()
+runInterleaved :: Integer -> String -> Integer -> FlowStep -> Derivation ()
 runInterleaved limit insertionPoint occurrence =
     interleave limit insertionPoint occurrence Nothing
 
-runInterleavedActions :: Integer -> String -> Integer -> (Int, Int) -> FlowStep -> StateT RuntimeState IO ()
+runInterleavedActions :: Integer -> String -> Integer -> (Int, Int) -> FlowStep -> Derivation ()
 runInterleavedActions limit insertionPoint occurrence boundary =
     interleave limit insertionPoint occurrence (Just boundary)
 
-interleave :: Integer -> String -> Integer -> Maybe (Int, Int) -> FlowStep -> StateT RuntimeState IO ()
+interleave :: Integer -> String -> Integer -> Maybe (Int, Int) -> FlowStep -> Derivation ()
 interleave limit insertionPoint occurrence boundary =
     runSplice limit insertionPoint occurrence boundary insertRace
   where
@@ -111,30 +128,33 @@ interleave limit insertionPoint occurrence boundary =
                 runRaceChain limit raceVisits race name
                 runFrom limit baseVisits base
 
-runRaceChain :: Integer -> Visits -> (FlowId, Maybe FlowStep) -> String -> StateT RuntimeState IO ()
+runRaceChain :: Integer -> Visits -> (FlowId, Maybe FlowStep) -> String -> Derivation ()
 runRaceChain limit raceVisits (raceOrigin, raceStep) name =
-    runRace name raceOrigin (runFrom limit raceVisits raceStep)
+    () <$ runRace name raceOrigin (runFrom limit raceVisits raceStep)
 
-runRace :: String -> FlowId -> StateT RuntimeState IO () -> StateT RuntimeState IO ()
+runRace :: String -> FlowId -> Derivation () -> Derivation Gate
 runRace name raceOrigin race = do
-    baseFlow <- gets activeFlow
     reportRace name
-    selectFlow raceOrigin
-    race
-    selectFlow baseFlow
+    finished <- spawn raceOrigin race
     reportResume name
+    pure finished
 
 runJoinedActions :: FlowId -> FlowId -> String -> [ActionSite] -> ActionSite
-                 -> (ActionHook -> StateT RuntimeState IO ()) -> StateT RuntimeState IO ()
-                 -> StateT RuntimeState IO ()
+                 -> (ActionHook -> Derivation ()) -> Derivation ()
+                 -> Derivation ()
 runJoinedActions baseFlow raceFlow name path site base race = do
     previous <- gets activeFlow
     selectFlow baseFlow
-    insertAtAction name path site base (\point -> runRace point raceFlow race)
+    finished <- liftIO (newIORef Nothing)
+    insertAtAction name path site base $ \point -> do
+        gate <- runRace point raceFlow race
+        liftIO (writeIORef finished (Just gate))
+    gate <- liftIO (readIORef finished)
+    mapM_ awaitGate gate
     selectFlow previous
 
-insertAtAction :: String -> [ActionSite] -> ActionSite -> (ActionHook -> StateT RuntimeState IO a)
-               -> (String -> StateT RuntimeState IO ()) -> StateT RuntimeState IO a
+insertAtAction :: String -> [ActionSite] -> ActionSite -> (ActionHook -> Derivation a)
+               -> (String -> Derivation ()) -> Derivation a
 insertAtAction name path site@(branch, line) action insertRace = do
     reached <- liftIO (newIORef False)
     let point = name ++ " [branch " ++ show branch ++ ", before action " ++ show line ++ "]"
@@ -144,14 +164,14 @@ insertAtAction name path site@(branch, line) action insertRace = do
                 if alreadyReached then pure () else do
                     liftIO (writeIORef reached True)
                     insertRace point
-            | otherwise = pure ()
+            | otherwise = checkpoint
     result <- action hook
     found <- liftIO (readIORef reached)
     if found then pure result else skipped point "base chain did not reach the planned action boundary"
 
 runSplice :: Integer -> String -> Integer -> Maybe (Int, Int)
-          -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> StateT RuntimeState IO ())
-          -> FlowStep -> StateT RuntimeState IO ()
+          -> (Visits -> (FlowId, Maybe FlowStep) -> Visits -> String -> Maybe FlowStep -> Derivation ())
+          -> FlowStep -> Derivation ()
 runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty "" . Just
   where
     prefix _ _ Nothing = skipped insertionPoint "common prefix ended before the fork"
@@ -159,6 +179,7 @@ runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty
         (updated, next) <- advance limit visits name action
         prefix updated name next
     prefix visits name (Just (FlowChoice choose)) = choose >>= prefix visits name
+    prefix visits name (Just (FlowBreak next)) = breakHere >> prefix visits name (Just next)
     prefix visits name (Just (FlowFork base race)) = do
         raceOrigin <- gets activeFlow
         runBase visits visits (raceOrigin, race) name occurrence base
@@ -169,6 +190,8 @@ runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty
             insertRace raceVisits race baseVisits name base
     runBase raceVisits baseVisits race name remaining (Just (FlowChoice choose)) =
         choose >>= runBase raceVisits baseVisits race name remaining
+    runBase raceVisits baseVisits race name remaining (Just (FlowBreak next)) =
+        breakHere >> runBase raceVisits baseVisits race name remaining (Just next)
     runBase raceVisits baseVisits race name remaining (Just (FlowStep nextName action)) = do
         let remaining' = if name == insertionPoint then remaining - 1 else remaining
         case boundary of
@@ -187,21 +210,26 @@ runSplice limit insertionPoint occurrence boundary insertRace = prefix Map.empty
             insertAtAction name [] (branch, line) action insertRace
         runFrom limit updated next
 
-resolveStep :: Maybe FlowStep -> StateT RuntimeState IO (Maybe FlowStep)
+resolveStep :: Maybe FlowStep -> Derivation (Maybe FlowStep)
 resolveStep (Just (FlowChoice choose)) = choose >>= resolveStep
+resolveStep (Just (FlowBreak next)) = breakHere >> resolveStep (Just next)
 resolveStep step = pure step
 
 type RaceBatch = (Maybe (String, Integer), Integer)
 
 runScheduled :: Integer -> String -> Integer -> Integer -> String -> [RaceBatch]
-             -> FlowStep -> StateT RuntimeState IO ()
+             -> FlowStep -> Derivation ()
 runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
-    runSplice limit insertionPoint occurrence Nothing (runBatch prefixLength schedule Map.empty)
+    runSplice limit insertionPoint occurrence Nothing insert
   where
-    runBatch count remaining offsets raceVisits (raceFlow, race) baseVisits name base = do
-        baseFlow <- gets activeFlow
-        reportRace name
-        selectFlow raceFlow
+    insert raceVisits (raceFlow, race) baseVisits name base = do
+        gates <- replicateM (length schedule) newGate
+        let batches = zip schedule gates
+        finished <- runRace name raceFlow (runBatch prefixLength batches raceVisits race)
+        runBaseBatches baseVisits Map.empty Nothing base batches
+        awaitGate finished
+
+    runBatch count remaining raceVisits race = do
         let steps = if null remaining then count - 1 else count
         (visits, pending) <- runPrefix steps raceVisits race
         case (pending, remaining) of
@@ -209,20 +237,15 @@ runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
                 (_, rest) <- advance limit visits nextName action
                 next <- resolveStep rest
                 case next of
-                    Nothing -> do
-                        selectFlow baseFlow
-                        case base of
-                            Nothing -> pure ()
-                            Just _ -> reportResume name >> runFrom limit baseVisits base
+                    Nothing -> pure ()
                     Just _ -> skipped finalName "delayed race stage has a successor"
-            (Just (FlowStep nextName _), batch : following) | matchesNext nextName remaining -> do
-                suspendedFlow <- gets activeFlow
-                selectFlow baseFlow
-                reportResume name
-                findLater visits (suspendedFlow, pending) baseVisits offsets Nothing base batch following
+            (Just (FlowStep nextName _), ((_, nextCount), gate) : following)
+                | matchesNext nextName remaining -> do
+                    awaitGate gate
+                    runBatch nextCount following visits pending
             _ -> skipped finalName "race chain did not reach the planned final stage"
 
-    matchesNext name [(_, 1)] = name == finalName
+    matchesNext name [((_, 1), _)] = name == finalName
     matchesNext _ _ = True
 
     runPrefix count visits step = do
@@ -233,27 +256,34 @@ runScheduled limit insertionPoint occurrence prefixLength finalName schedule =
                 runPrefix (count - 1) updated rest
             _ -> pure (visits, next)
 
-    -- Boundary visit counts are relative to the original insertion, not the last batch.
-    findLater raceVisits race baseVisits offsets previous base batch@(point, count) remaining = do
+    -- Boundary visits are relative to the original insertion, across all batches.
+    runBaseBatches visits _ _ base [] = runFrom limit visits base
+    runBaseBatches visits offsets previous base batches@(((point, _), gate) : rest) = do
         next <- resolveStep base
+        let resumeRace name = do
+                reportRace name
+                openGate gate
+                handoff
+                case next of
+                    Nothing -> pure ()
+                    Just _ -> reportResume name
+                runBaseBatches visits offsets Nothing next rest
         case (next, point, previous) of
-            (Nothing, Nothing, Just name) ->
-                runBatch count remaining offsets raceVisits race baseVisits name Nothing
+            (Nothing, Nothing, Just name) -> resumeRace name
             (Nothing, _, _) -> skipped finalName "base chain ended before the delayed insertion"
             (Just _, Just (target, visit), Just name)
-                | name == target && Map.lookup name offsets == Just visit ->
-                    runBatch count remaining offsets raceVisits race baseVisits name base
+                | name == target && Map.lookup name offsets == Just visit -> resumeRace name
             (Just (FlowStep name action), _, _) -> do
-                (updated, rest) <- advance limit baseVisits name action
+                (updated, following) <- advance limit visits name action
                 let offsets' = Map.insertWith (+) name 1 offsets
-                findLater raceVisits race updated offsets' (Just name) rest batch remaining
+                runBaseBatches updated offsets' (Just name) following batches
             _ -> error "unexpected fork in base chain"
 
-reportRace :: String -> StateT RuntimeState IO ()
+reportRace :: String -> Derivation ()
 reportRace name = liftIO $ putStrLn ("[ RACE ] after " ++ name)
 
-reportResume :: String -> StateT RuntimeState IO ()
+reportResume :: String -> Derivation ()
 reportResume name = liftIO $ putStrLn ("[ RESUME ] after " ++ name)
 
-skipped :: String -> String -> StateT RuntimeState IO a
+skipped :: String -> String -> Derivation a
 skipped point reason = liftIO (skipEntry point reason)

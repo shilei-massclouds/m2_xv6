@@ -1,0 +1,133 @@
+{-# LANGUAGE MultiParamTypeClasses #-}
+
+module Runtime.Derivation
+    ( Derivation, runDerivation, breakHere, checkpoint
+    , Gate, newGate, openGate, awaitGate, handoff, spawn
+    ) where
+
+import Control.Monad (ap, liftM, void)
+import Control.Monad.IO.Class (MonadIO(liftIO))
+import Control.Monad.State.Strict (MonadState(state), StateT, gets, modify')
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Gv (FlowId, RuntimeState, activeFlow, activateFlow)
+
+newtype Derivation a = Derivation (StateT RuntimeState IO (Step a))
+
+data Step a = Finished a | Suspended Event (Derivation a)
+
+type Gate = IORef Bool
+
+data Event
+    = Break
+    | Checkpoint
+    | Handoff
+    | Await Gate
+    | Spawn FlowId (Derivation ())
+
+instance Functor Derivation where
+    fmap = liftM
+
+instance Applicative Derivation where
+    pure = Derivation . pure . Finished
+    (<*>) = ap
+
+instance Monad Derivation where
+    Derivation action >>= next = Derivation $ do
+        step <- action
+        case step of
+            Finished value -> let Derivation continuation = next value in continuation
+            Suspended event rest -> pure (Suspended event (rest >>= next))
+
+instance MonadIO Derivation where
+    liftIO action = Derivation (Finished <$> liftIO action)
+
+instance MonadState RuntimeState Derivation where
+    state transition = Derivation (Finished <$> state transition)
+
+suspend :: Event -> Derivation ()
+suspend event = Derivation (pure (Suspended event (pure ())))
+
+breakHere, checkpoint, handoff :: Derivation ()
+breakHere = suspend Break
+checkpoint = suspend Checkpoint
+handoff = suspend Handoff
+
+newGate :: Derivation Gate
+newGate = liftIO (newIORef False)
+
+openGate :: Gate -> Derivation ()
+openGate gate = liftIO (writeIORef gate True)
+
+awaitGate :: Gate -> Derivation ()
+awaitGate = suspend . Await
+
+spawn :: FlowId -> Derivation () -> Derivation Gate
+spawn flow action = do
+    finished <- newGate
+    suspend (Spawn flow (action >> openGate finished))
+    pure finished
+
+data Task = Task FlowId (Derivation ())
+
+-- A regular checkpoint gives priority only to a flow that requested a break.
+data Pending = Ready Bool Task | Waiting Gate Task
+
+maxBreakhops :: Int
+maxBreakhops = 1024
+
+runDerivation :: Derivation a -> StateT RuntimeState IO ()
+runDerivation action = do
+    flow <- gets activeFlow
+    run 0 [] (Task flow (void action))
+  where
+    run :: Int -> [Pending] -> Task -> StateT RuntimeState IO ()
+    run breaks pending (Task flow (Derivation action')) = do
+        modify' (activateFlow flow)
+        step <- action'
+        case step of
+            Finished () -> schedule breaks pending
+            Suspended event rest -> do
+                current <- gets activeFlow
+                let task = Task current rest
+                case event of
+                    Break
+                        | breaks >= maxBreakhops ->
+                            error ("breakhop limit reached (" ++ show maxBreakhops ++ " yields)")
+                        | otherwise -> do
+                            liftIO $ putStrLn ("[ YIELD ] breakhop in " ++ show current)
+                            schedule (breaks + 1) (pending ++ [Ready True task])
+                    Checkpoint -> do
+                        (next, others) <- pick retrying pending
+                        case next of
+                            Nothing -> run breaks pending task
+                            Just ready -> run breaks (others ++ [Ready False task]) ready
+                    Handoff -> schedule breaks (pending ++ [Ready False task])
+                    Await gate -> do
+                        ready <- liftIO (readIORef gate)
+                        if ready then run breaks pending task
+                        else schedule breaks (pending ++ [Waiting gate task])
+                    Spawn other work -> run breaks (pending ++ [Ready False task]) (Task other work)
+
+    schedule breaks pending = do
+        (next, others) <- pick runnable pending
+        case next of
+            Just task -> run breaks others task
+            Nothing | null pending -> pure ()
+            Nothing -> error "derivation cannot progress: all flows are waiting"
+
+    pick _ [] = pure (Nothing, [])
+    pick eligible (item : rest) = do
+        next <- eligible item
+        case next of
+            Just task -> pure (Just task, rest)
+            Nothing -> do
+                (task, others) <- pick eligible rest
+                pure (task, item : others)
+
+    runnable (Ready _ task) = pure (Just task)
+    runnable (Waiting gate task) = do
+        ready <- liftIO (readIORef gate)
+        pure (if ready then Just task else Nothing)
+
+    retrying (Ready True task) = pure (Just task)
+    retrying _ = pure Nothing

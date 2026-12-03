@@ -1,3 +1,4 @@
+import ../../sync/spinlock.spec
 props:
 
 hold() -> ():

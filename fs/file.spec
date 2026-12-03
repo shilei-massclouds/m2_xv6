@@ -1,3 +1,4 @@
+import ../sync/spinlock.spec
 import inode_table.spec
 import file_table.spec
 
