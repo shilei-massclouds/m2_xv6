@@ -1,6 +1,4 @@
-import ../../fs/file_table.spec
-import ../../origins/file/write/verify.spec
-import write_offset_outside_lock.spec
+import early_release_verify.spec
 
 initial_current:
 
@@ -12,9 +10,9 @@ visibility: TASKPRIVATE_CV
 
 props:
 
-run(ref: FileRef) -> ():
+run(ref: EarlyReleaseFileRef) -> ():
     requires:
-        let msg = verify.msg1
+        let msg = early_release_verify.msg1
     actions:
-        write_offset_outside_lock.write(ref, msg)
+        early_release_verify[ref].write(msg)
     ensures:
