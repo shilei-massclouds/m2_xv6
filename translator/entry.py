@@ -177,8 +177,12 @@ def flow_paths(source, flows, indentation, root, invocation, imports, objects):
         if line.indent != indentation or not flow:
             raise ValueError(f"{source}:{line.number}: expected a flow dependency A: B")
         child, predecessors = flow.groups()
-        joined = "," in predecessors
-        parents = [parent.strip() for parent in predecessors.split("," if joined else "||")]
+        if "," in predecessors:
+            raise ValueError(f"{source}:{line.number}: use && to join flow predecessors")
+        joined = "&&" in predecessors
+        if joined and "||" in predecessors:
+            raise ValueError(f"{source}:{line.number}: use either && or || in a flow dependency")
+        parents = [parent.strip() for parent in predecessors.split("&&" if joined else "||")]
         if not all(re.fullmatch(FLOW_METHOD, parent) for parent in parents):
             raise ValueError(f"{source}:{line.number}: expected method names as flow predecessors")
         if len(set(parents)) != len(parents):

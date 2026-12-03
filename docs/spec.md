@@ -29,8 +29,9 @@ to a zero-argument method. The root takes the arguments from `entry:`.
 Use `A: B || C` to generate a path from each predecessor. Both predecessor
 results must match `A`'s signature. Rows can refer to parents declared later.
 
-Use `A: B, C` to run `A` after both `B` and `C` have completed. An entry can
-declare one such join for single-operation flows that start at the same fork.
+Use `A: B && C` to run `A` after both `B` and `C` have completed. Use one kind
+of connector per dependency row. An entry can declare one such join for
+single-operation flows that start at the same fork.
 Each worker receives the same fork result and returns `()`. A fork that returns
 `()` can also feed a zero-argument worker. The join takes no arguments. Each
 executable runs the fork once, shares `Gv` across the workers, and runs the join

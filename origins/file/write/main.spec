@@ -8,5 +8,5 @@ file_write:
     flows:
         worker1.run: verify.start
         worker2.run: verify.start
-        verify.check: worker1.run, worker2.run
+        verify.check: worker1.run && worker2.run
     expect_result: Ok

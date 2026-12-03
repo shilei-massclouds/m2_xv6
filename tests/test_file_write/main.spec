@@ -11,7 +11,7 @@ file_write:
     flows:
         worker1.run: verify.start
         worker2.run: verify.start
-        verify.check: worker1.run, worker2.run
+        verify.check: worker1.run && worker2.run
     expect_result: Ok
 
 file_write_early_release:
@@ -20,5 +20,5 @@ file_write_early_release:
     flows:
         offset_worker1.run: early_release_verify.start
         offset_worker2.run: early_release_verify.start
-        early_release_verify.check: offset_worker1.run, offset_worker2.run
+        early_release_verify.check: offset_worker1.run && offset_worker2.run
     expect_result: Ok || Err("condition: writtenOffset == expectedLen")
