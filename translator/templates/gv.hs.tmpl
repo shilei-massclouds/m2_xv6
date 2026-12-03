@@ -6,18 +6,18 @@ module Gv where
 import qualified Data.Map.Strict as Map
 import Runtime.Contention (ContentionDomain, ContentionVector$cv_imports, zeroCV)
 import qualified Runtime.IntToken
-import qualified Runtime.StringToken as StringTokens
+import qualified Runtime.StringToken
 $proc_import
 
 default (Integer, Double)
 
 data FlowId = EntryFlow | ObjectFlow String | InstanceFlow String Int deriving (Eq, Ord, Show)
 
-type StringToken = StringTokens.StringToken
+type StringToken = Runtime.StringToken.StringToken
 type IntToken = Runtime.IntToken.IntToken
 
 emptyToken :: StringToken
-emptyToken = StringTokens.emptyToken
+emptyToken = Runtime.StringToken.emptyToken
 
 zeroIntToken :: IntToken
 zeroIntToken = Runtime.IntToken.zeroIntToken
@@ -54,7 +54,7 @@ initialRuntimeState = RuntimeState
     }
 
 freshStringToken :: RuntimeState -> (StringToken, RuntimeState)
-freshStringToken runtime = (StringTokens.inputToken ident, runtime {nextTokenId = ident + 1})
+freshStringToken runtime = (Runtime.StringToken.inputToken ident, runtime {nextTokenId = ident + 1})
   where
     ident = nextTokenId runtime
 

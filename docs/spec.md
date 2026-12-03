@@ -296,7 +296,9 @@ Each input has its own identity and independent positive length symbol. Use
 that `a` is at most `b` for all input lengths. Both comparisons may return `False`
 when neither ordering can be proved.
 
-`concatTokens([a, b])` joins tokens in order. `content.read(offset, count)`
+`a ++ b` joins two `StringToken` values in order and also supports ordinary
+list concatenation. `concatTokens([a, b])` joins a list of tokens.
+`content.read(offset, count)`
 returns up to `count` starting at `offset`. In `actions`, `self.content.write(offset, input)`
 updates the `StringToken` field in one step. It replaces the range starting at
 `offset`, extending content as needed. For writes, callers check that the offset

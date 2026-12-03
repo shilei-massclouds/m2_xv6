@@ -32,7 +32,11 @@ VALUE_NAMES = {"show", "length", "last", "replicate", "take", "drop", "True", "F
 TOKEN_TYPES = {"StringToken", "IntToken"}
 TOKEN_CONSTANTS = {"emptyToken"}
 TOKEN_FUNCTIONS = {"concatTokens": (1, "StringToken")}
-TOKEN_OPERATORS = {"+", "<="}
+TOKEN_OPERATORS = {
+    "+": "Runtime.IntToken",
+    "<=": "Runtime.IntToken",
+    "++": "Runtime.StringToken",
+}
 LIST_FUNCTIONS = {
     "elemIndex": "Data.List.elemIndex",
     "index_of": "Data.List.elemIndex",

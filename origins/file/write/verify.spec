@@ -35,5 +35,5 @@ check() -> ():
     ensures:
         writtenOffset == expectedLen
         content.len == expectedLen
-        content == concatTokens([msg1, msg2]) || content == concatTokens([msg2, msg1])
+        content == msg1 ++ msg2 || content == msg2 ++ msg1
         eof == emptyToken

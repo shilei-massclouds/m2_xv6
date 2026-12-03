@@ -2,7 +2,7 @@ $pragma-- Generated from $source
 $operation_imports
 ${void_import}import Control.Monad.State.Strict (evalStateT$state_imports)
 import Gv ($gv_imports)
-${qualified_gv_import}${token_import}${flow_import}import Runtime.Result ($result_imports)
+${qualified_gv_import}${operator_imports}${flow_import}import Runtime.Result ($result_imports)
 
 ${defaults}main :: IO ()
 main = $run_entry $$ ${void_call}evalStateT $entry initialRuntimeState$where

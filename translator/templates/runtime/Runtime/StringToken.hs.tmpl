@@ -1,9 +1,11 @@
 module Runtime.StringToken
     ( StringToken, inputToken, emptyToken
-    , tokenLength, concatTokens, writeToken, readToken
+    , tokenLength, concatTokens, writeToken, readToken, (++)
     ) where
 
 import Data.List (foldl')
+import Prelude hiding ((++))
+import qualified Prelude
 import Runtime.IntToken (IntToken, inputLength, zeroIntToken, addToken, tokenAtMost, minToken, subtractToken)
 
 type TokenId = Integer
@@ -24,6 +26,17 @@ tokenLength (StringToken fragments) = foldl' addToken zeroIntToken [len | (_, _,
 
 concatTokens :: [StringToken] -> StringToken
 concatTokens tokens = StringToken (concat [fragments | StringToken fragments <- tokens])
+
+infixr 5 ++
+
+class SpecAppend a where
+    (++) :: a -> a -> a
+
+instance SpecAppend [a] where
+    (++) = (Prelude.++)
+
+instance SpecAppend StringToken where
+    left ++ right = concatTokens [left, right]
 
 splitToken :: IntToken -> StringToken -> (StringToken, StringToken)
 splitToken offset token@(StringToken fragments)

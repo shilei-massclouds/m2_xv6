@@ -31,6 +31,7 @@ class EntryCall:
     has_action_boundaries: bool
     current_proc_cpu: str | None = None
     flow_name: str | None = None
+    operator_imports: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -122,7 +123,11 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
             f"{source}:{number}: {target}.{method} expects {len(operation.arguments)} arguments"
         )
     enums = visible_enums(objects[name] for name in imports) if args else {}
-    arguments = [constant_expression(source, number, arg, enums, "Gv.") for arg in args]
+    operator_imports = set()
+    arguments = [
+        constant_expression(source, number, arg, enums, "Gv.", operator_imports=operator_imports)
+        for arg in args
+    ]
     return EntryCall(
         module_name(spec.source),
         f"{target}_{method}",
@@ -134,6 +139,7 @@ def resolve_entry_call(source, number, target, method, parameters, imports, obje
         operation.has_nexthop,
         has_action_boundaries(operation),
         flow_name=target if spec.declares_flow else None,
+        operator_imports=frozenset(operator_imports),
     )
 
 
@@ -628,9 +634,8 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
     )
     returns_unit = uses_flow or segments[-1].call.result.name == "()"
     uses_enums = any(segment.call.uses_enums for segment in segments)
-    uses_token_operators = any(
-        "Runtime.IntToken." in arg for segment in segments for arg in segment.call.arguments
-    )
+    operator_imports = set().union(*(segment.call.operator_imports for segment in all_segments))
+    uses_numeric_operators = "Runtime.IntToken" in operator_imports
     hook_imports = []
     if uses_flow:
         hook_imports.extend(("FlowStep(..)", run if insertion else "runFlow"))
@@ -648,9 +653,9 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
         run_entry = f"checkResult {result_name} [{expected}]"
     return load_template("main").substitute(
         source=source.name,
-        pragma="{-# LANGUAGE ExtendedDefaultRules #-}\n\n" if uses_token_operators else "",
-        token_import="import qualified Runtime.IntToken\n" if uses_token_operators else "",
-        defaults="default (Integer, Double)\n\n" if uses_token_operators else "",
+        pragma="{-# LANGUAGE ExtendedDefaultRules #-}\n\n" if uses_numeric_operators else "",
+        operator_imports="".join(f"import qualified {module}\n" for module in sorted(operator_imports)),
+        defaults="default (Integer, Double)\n\n" if uses_numeric_operators else "",
         operation_imports=operation_imports,
         entry=entry,
         where=where,

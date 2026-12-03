@@ -175,7 +175,7 @@ def enum_value(source, number, token, enums, qualifier):
     return qualifier + name + variant
 
 
-def constant_expression(source, number, value, enums, qualifier=""):
+def constant_expression(source, number, value, enums, qualifier="", *, operator_imports=None):
     pieces = []
     for token in expression_tokens(source, number, value):
         if token["name"] in TOKEN_CONSTANTS:
@@ -188,7 +188,10 @@ def constant_expression(source, number, value, enums, qualifier=""):
         if token["enum"]:
             pieces.append(enum_value(source, number, token, enums, qualifier))
         elif token[0] in TOKEN_OPERATORS:
-            pieces.append(f" Runtime.IntToken.{token[0]} ")
+            module = TOKEN_OPERATORS[token[0]]
+            if operator_imports is not None:
+                operator_imports.add(module)
+            pieces.append(f" {module}.{token[0]} ")
         else:
             pieces.append(token[0])
     return "".join(pieces)
@@ -520,8 +523,9 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 pieces.append(" Data.Bits..&. ")
                 continue
             if text in TOKEN_OPERATORS:
-                qualified_imports.add("Runtime.IntToken")
-                pieces.append(f" Runtime.IntToken.{text} ")
+                module = TOKEN_OPERATORS[text]
+                qualified_imports.add(module)
+                pieces.append(f" {module}.{text} ")
                 continue
             if field:
                 target = token["object"]
@@ -622,7 +626,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                             default_enums = visible_enums(visible_specs(owner, objects))
                             for field in trailing:
                                 default = constant_expression(
-                                    field.source, field.number, field.default, default_enums, "Gv."
+                                    field.source, field.number, field.default, default_enums, "Gv.",
+                                    operator_imports=qualified_imports,
                                 )
                                 args.append(f"({default})")
                         text = "(" + " ".join([text, *args]) + ")"
@@ -1352,7 +1357,7 @@ def translate_global(source, specs):
             if TOKEN_CONSTRUCTOR.fullmatch(field.default):
                 if spec.instance != "singleton" or field.kind != SpecType("StringToken"):
                     raise ValueError(f"{field.source}:{field.number}: StringToken() needs a singleton StringToken prop")
-                value = f"StringTokens.inputToken {next_token_id}"
+                value = f"Runtime.StringToken.inputToken {next_token_id}"
                 next_token_id += 1
             else:
                 value = constant_expression(field.source, field.number, field.default, enums)
