@@ -21,7 +21,7 @@ sleep_lock_release_requires_current_protection:
     entry: open_cases.hold_inode()
     flows:
         other_flow.release_inode: open_cases.hold_inode
-    expect_result: Err("cannot release Target \"InodeRef[0]\" from [Global]")
+    expect_result: Err("cannot release Target \"inode[0]\" from [Global]")
 
 sleep_lock_updates_each_flow_cv:
     entry: open_cases.hold_inode()
@@ -31,4 +31,4 @@ sleep_lock_updates_each_flow_cv:
 
 sleep_lock_release_checks_target:
     entry: open_cases.release_wrong_target()
-    expect_result: Err("cannot release Target \"open_cases\" from [Target \"InodeRef[0]\",Global]")
+    expect_result: Err("cannot release Target \"open_cases\" from [Target \"inode[0]\",Global]")

@@ -21,9 +21,17 @@ def main():
         if "completed successfully" not in runs.get(serial, ""):
             print(f"[ FAIL ] expected {serial} to complete successfully", file=sys.stderr)
             return 1
-        point = "file.write [branch 0, before action 2]"
-        for name, log in runs.items():
-            if not name.startswith(f"{serial}__race_{race}_run__") or f"[ RACE ] after {point}" not in log:
+        races = [log for name, log in runs.items() if name.startswith(f"{serial}__race_{race}_run__")]
+        if not any(
+            "[ RACE ] after inode.write [branch 0, before action 2]" in log
+            and "received expected error: SpinLock inode[0] is already held" in log
+            for log in races
+        ):
+            print(f"[ FAIL ] expected {race} to reach the held inode lock during {base}'s write", file=sys.stderr)
+            return 1
+        point = "file.write [branch 0, before action 4]"
+        for log in races:
+            if f"[ RACE ] after {point}" not in log:
                 continue
             events = (
                 "verify.start exited!", f"{base}.run entering ..", f"[ RACE ] after {point}",

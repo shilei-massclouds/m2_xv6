@@ -14,7 +14,7 @@ write(text: StringToken) -> ():
         let offset = self.offset
     actions:
         SpinLock.acquire(self.inode_ref)
-        inode_table[self.inode_ref].write(offset, text)
+        self.inode_ref->write(offset, text)
         SpinLock.release(self.inode_ref)
         self.offset = offset + text.len
         ()
@@ -31,7 +31,7 @@ read(count: IntToken) -> StringToken:
     requires:
         let offset = self.offset
     actions:
-        let content = inode_table[self.inode_ref].read(offset, count)
+        let content = self.inode_ref->read(offset, count)
         self.offset = offset + content.len
         content
     ensures:

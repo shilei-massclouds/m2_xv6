@@ -40,6 +40,7 @@ TOKEN_WRITE = re.compile(rf"self\.({IDENTIFIER})\.write\((.*)\)")
 FIELD_ACCESS = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})")
 CURRENT_ACCESS = re.compile(rf"current\.{IDENTIFIER}(?:\.{IDENTIFIER})*")
 STORED_CALL = re.compile(rf"({IDENTIFIER})\[(.+)\]\.({IDENTIFIER})\((.*)\)")
+REFERENCE_CALL = re.compile(rf"((?:self\.)?{IDENTIFIER})\s*->\s*({IDENTIFIER})\((.*)\)")
 LOCAL_BINDING = re.compile(rf"let\s+{BINDING}")
 ACTION_BINDING = re.compile(rf"(?:let\s+)?{BINDING}")
 MATCH_CONDITION = re.compile(r"match\s*\((.+),\s*(.+)\)")
@@ -95,12 +96,56 @@ def stored_receivers(table, objects):
     ]
 
 
+def int_reference_alias(kind, aliases):
+    """Return the last named alias before Int, retaining the resource type."""
+    seen = set()
+    while kind and kind.name in aliases and kind.name not in seen:
+        underlying = aliases[kind.name]
+        if underlying == SpecType("Int"):
+            return kind.name
+        seen.add(kind.name)
+        kind = underlying
+    return None
+
+
+def referenced_instance(alias, objects):
+    """Find a stored object whose table declares its conventional reference."""
+    for item in objects.values():
+        if item.stored_in and alias == module_name(item.source) + "Ref":
+            table = objects[item.stored_in[0]]
+            if table.aliases.get(alias) == SpecType("Int"):
+                return item
+    return None
+
+
+def expand_reference_call(line, spec, operation, aliases, objects):
+    local = ACTION_BINDING.fullmatch(line.text)
+    call = REFERENCE_CALL.fullmatch(local[2] if local else line.text)
+    if not call:
+        return line
+    ref, method, parameters = call.groups()
+    if ref.startswith("self."):
+        field = spec.fields.get(ref.removeprefix("self."))
+        kind = field.kind if field else None
+    else:
+        kind = operation.arguments.get(ref)
+    receiver = referenced_instance(int_reference_alias(kind, aliases), objects)
+    if receiver is None:
+        raise ValueError(
+            f"{operation.source}:{line.number}: {ref}-> requires a self field or parameter with a stored reference type"
+        )
+    table, _ = receiver.stored_in
+    prefix = line.text[:local.start(2)] if local else ""
+    return Line(line.number, line.indent, f"{prefix}{table}[{ref}].{method}({parameters})")
+
+
 def nested_action_points(owner, method, objects, path=(), ancestors=frozenset()):
     operation_key = (owner, method)
     spec = objects[owner]
     operation = spec.operations[method]
     if operation.query or operation_key in ancestors:
         return
+    aliases = {alias: kind for item in visible_specs(spec, objects) for alias, kind in item.aliases.items()}
     for branch_index, branch in enumerate(operation.branches):
         for action in action_boundaries(branch.actions).values():
             yield (f"{owner}.{method}", path, (branch_index, action))
@@ -117,6 +162,7 @@ def nested_action_points(owner, method, objects, path=(), ancestors=frozenset())
                 if captured:
                     bindings.update(captured.groups())
         for line in branch.actions:
+            line = expand_reference_call(line, spec, operation, aliases, objects)
             local = ACTION_BINDING.fullmatch(line.text)
             call = action_call(local[2] if local else line.text, bindings)
             if local:
@@ -161,6 +207,10 @@ def haskell_string(value):
         else:
             escaped.append(char)
     return '"' + "".join(escaped) + '"'
+
+
+def instance_target_expression(object_name, index):
+    return f"(Gv.flowTarget (Gv.InstanceFlow {haskell_string(object_name)} {index}))"
 
 
 def enum_value(source, number, token, enums, qualifier):
@@ -244,7 +294,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
     dynamic = spec.instance == "dynamic"
     stored = spec.stored_in
     active_proc = dynamic and object_name == "proc" and not stored
-    instance_target = f'({haskell_string(object_name + "[")} ++ show receiverIndex ++ "]")'
+    instance_target = instance_target_expression(object_name, "receiverIndex")
     visibility = operation.visibility or spec.visibility or "FULLSCOPE_CV"
     qualified_imports.add("Runtime.Contention")
     guards = []
@@ -835,15 +885,14 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                     return f"gets (Gv.flowTarget . Gv.activeFlow) >>= {invocation}"
                 return f"{invocation} {haskell_string(object_name)}"
 
-            kind = binding_type(ref)
-            if kind is None or kind.name not in aliases or resolve_alias(kind) != SpecType("Int"):
+            alias = int_reference_alias(binding_type(ref), aliases)
+            if alias is None:
                 raise ValueError(f"{source}:{line.number}: {lock}.{method} needs a reference with a named Int type")
-            while aliases[kind.name].name in aliases:
-                kind = aliases[kind.name]
-            namespace = {"ProcRef": "proc", "FileRef": "file"}.get(kind.name, kind.name)
+            receiver = referenced_instance(alias, objects)
+            namespace = receiver.source.stem if receiver else "proc" if alias == "ProcRef" else alias
             rendered, reads_state = expression(line, ref, self_at("gv"))
             qualified_imports.add("Gv")
-            invocation += f" (Gv.flowTarget (Gv.InstanceFlow {haskell_string(namespace)} ({rendered})))"
+            invocation += " " + instance_target_expression(namespace, f"({rendered})")
             if reads_state:
                 state_imports.add("get")
                 return rf"get >>= \gv -> {invocation}"
@@ -987,9 +1036,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                     guard=guard, action=value
                 ))
             continue
+        action_lines = [expand_reference_call(line, spec, operation, aliases, objects) for line in branch.actions]
         actions = []
         boundaries = action_boundaries(branch.actions)
-        for line in branch.actions[:-1]:
+        for line in action_lines[:-1]:
             if line.number in boundaries:
                 actions.append(f"{action_hook} [] ({index}, {boundaries[line.number]})")
             local = ACTION_BINDING.fullmatch(line.text)
@@ -998,7 +1048,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 actions.append(f"{bind(line, local[1], binding_type(local[2]))} <- {value}")
             else:
                 actions.append(f"_ <- {render_action(line, index)}")
-        last = branch.actions[-1] if branch.actions else Line(0, 8, "()")
+        last = action_lines[-1] if action_lines else Line(0, 8, "()")
         if ACTION_BINDING.fullmatch(last.text):
             raise ValueError(f"{source}:{last.number}: return a value after the local binding")
         if last.number in boundaries:

@@ -9,4 +9,4 @@ file_write:
         worker1.run: verify.start
         worker2.run: verify.start
         verify.check: worker1.run, worker2.run
-    expect_result: Ok || Err("verify.check: branch 0 ensures failed")
+    expect_result: Ok || Err("verify.check: branch 0 ensures failed") || Err("SpinLock inode[0] is already held")

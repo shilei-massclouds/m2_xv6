@@ -220,6 +220,12 @@ and `self` reads and updates that instance. Indexed calls require the table
 object to store a single dynamic type. An empty or out-of-bounds slot aborts
 derivation. The operation uses the caller's flow state and CV.
 
+When the table's specification declares `type FileRef = Int`, `FileRef`
+identifies a stored `File`. In `actions`, `ref->write(text)` on a `FileRef`
+parameter is shorthand for `file_table[ref].write(text)`. The same syntax
+works on typed `self` fields, as in `self.inode_ref->read(offset, count)`.
+Import the table as for an indexed call.
+
 Put imports before the rest of a specification. Resolve relative paths from
 the importing file. A cross-object call needs the target in the object's imports.
 The file stem supplies the object name, so `import data/obj0.spec` makes `obj0`
@@ -407,8 +413,9 @@ increments the four components.
 
 Use `SpinLock.acquire(ref)` and `SpinLock.release(ref)` for an explicit spin
 lock, or `SleepLock.acquire(ref)` and `SleepLock.release(ref)` for an explicit
-sleep lock. A reference has a named `Int` type such as `InodeRef`. That type
-and its value identify the resource. `self` identifies the current object.
+sleep lock. A reference has a named `Int` type such as `InodeRef`. For a stored
+object, the lock and the method entrance use the same target, such as `inode[0]`
+for an `InodeRef` with index zero. `self` identifies the current object.
 An explicit spin lock adjusts the CV as `GuardSpinLock` does and retains its
 owning flow across method returns. Acquiring a held spin lock or releasing one
 owned by another flow aborts derivation. `SpinLock.release(self)` also supports
