@@ -7,7 +7,7 @@ props:
 
 run(ref: FileRef) -> ():
     requires:
-    actions:
         let msg = verify.msg2
+    actions:
         file_table[ref].write(msg)
     ensures:

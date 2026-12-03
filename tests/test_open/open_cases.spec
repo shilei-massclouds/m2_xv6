@@ -30,8 +30,8 @@ check_open() -> ():
         existing == 1
         current.ofile[created] == Just(0)
         current.ofile[existing] == Just(1)
-        file_table.table[0] == Just(File(inode, zeroLength))
-        file_table.table[1] == Just(File(inode, zeroLength))
+        file_table.table[0] == Just(File(inode))
+        file_table.table[1] == Just(File(inode))
         CV == (0, 0, 0, 0)
 
 check_inode_allocation() -> ():
@@ -63,23 +63,27 @@ check_file_content() -> ():
         file_table[first].write(head)
         file_table[first].write(tail)
         file_table[second].write(head)
-        let content = file_table[first].read()
-        let suffix = inode_table[inode].read(head.len)
-        let eof = inode_table[inode].read(addLength(head.len, tail.len))
+        let totalLen = addLength(head.len, tail.len)
+        file_table[first].seek(TokenLength.Zero)
+        let content = file_table[first].read(totalLen)
+        let eof = file_table[first].read(head.len)
+        let suffix = file_table[second].read(totalLen)
+        let pastEnd = inode_table[inode].read(addLength(totalLen, head.len), tail.len)
         let replacement = StringToken()
-        inode_table[inode].write(zeroLength, replacement)
-        let overwritten = file_table[second].read()
+        let end = addLength(totalLen, replacement.len)
+        let oldSuffix = readToken(replacement.len, end, content)
+        inode_table[inode].write(TokenLength.Zero, replacement)
+        let overwritten = inode_table[inode].read(TokenLength.Zero, end)
         ()
     ensures:
         head /= tail
         content == concatTokens([head, tail])
         suffix == tail
         eof == emptyToken
-        overwritten /= content
-        lengthAtMost(replacement.len, tokenLength(overwritten))
-        lengthAtMost(tokenLength(content), tokenLength(overwritten))
-        file_table.table[first] == Just(File(inode, addLength(head.len, tail.len)))
-        file_table.table[second] == Just(File(inode, head.len))
+        pastEnd == emptyToken
+        overwritten == concatTokens([replacement, oldSuffix])
+        file_table.table[first] == Just(File(inode, totalLen))
+        file_table.table[second] == Just(File(inode, totalLen))
 
 check_spin_lock() -> ():
     requires:

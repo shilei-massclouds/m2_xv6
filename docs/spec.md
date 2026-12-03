@@ -174,8 +174,9 @@ enumerations, aliases, and value records. Refer to enum values as `FlowState.Run
 a direct import to refer to a type declared in another specification. The file stem
 `proc` gives the object name `proc` and the record type `Proc`. A stem with
 underscores such as `run_q` gives the record type `RunQ`.
-Each singleton field needs a constant default for entry generation. For example,
+Each singleton field needs an initializer for entry generation. For example,
 `name: String = "initial"` and `value: Int = 0` initialize a string and an integer.
+`msg: StringToken = StringToken()` allocates a symbolic input token at entry.
 
 Every enum provides `Type.decode(value)` in operation expressions. It takes an
 `Int` and returns a member of that enum. An unmapped code aborts the derivation
@@ -197,7 +198,8 @@ types:
 ```
 
 `Frame()` uses the field defaults. `Frame(3, 7)` supplies values in declaration
-order, and `tf.a0` reads a field. These records are passed as values.
+order, and `tf.a0` reads a field. These records are passed as values. In operation
+expressions, record constructors can omit trailing fields that have defaults.
 
 For any `struct` value, `tf.update(a0=3, a7=tf.a0)` returns a copy with the
 named fields replaced. The other fields and `tf` keep their original values.
@@ -284,20 +286,25 @@ The supported operators are `+`, `-`, `*`, `/`, `++`, `==`, `/=`, `<`, `<=`, `>`
 `>=`, `&&`, and `||`. Operation expressions also accept `&` for bitwise AND,
 as in `(omode & OpenFlag.O_CREATE.code) /= 0`. Use parentheses for grouping.
 
-`StringToken` represents string content by the identity and length of its
-input fragments. In `actions`, `let msg = StringToken()` allocates a fresh
-identity and an independent positive length symbol for that execution. Use
-`emptyToken` for empty content and `zeroLength` for an initial offset.
+`StringToken` is an ordered list of fragments `(input ID, start in input, length)`.
+`StringToken()` in singleton `props` allocates a token in the initial state.
+In `actions`, `let msg = StringToken()` allocates a fresh token each time it runs.
+Each input has its own identity and independent positive length symbol. Use
+`emptyToken` for empty content and `TokenLength.Zero` for a zero offset or count.
 `msg.len` or `tokenLength(msg)` yields a `TokenLength`.
 `addLength(a, b)` adds lengths, and `lengthAtMost(a, b)` checks whether the
 model can establish that `a` is at most `b` for all input lengths.
 
-`concatTokens([a, b])` joins tokens in order. `readToken(offset, content)`
-returns the suffix, and `writeToken(offset, input, content)` replaces the
-range starting at the offset, extending content as needed. Callers check that
-the offset is within the content or at its end. Reads and writes simplify at
-known fragment boundaries. Other results retain symbolic suffix or overwrite
-expressions. Equality compares the resulting symbolic representation.
+`concatTokens([a, b])` joins tokens in order. `readToken(offset, count, content)`
+returns up to `count` starting at `offset`. `writeToken(offset, input, content)`
+replaces the range starting at `offset`, extending content as needed. For writes,
+callers check that the offset is within the content or at its end. Slicing retains
+the original IDs and adjusts the fragment starts and lengths symbolically.
+Equality compares the resulting fragment lists.
+
+`File.seek(offset)` sets the absolute offset. `File.read(count)` reads from that
+offset and advances it by the length actually read. At or past the end it returns
+`emptyToken`. `Inode.read(offset, count)` reads at an explicit offset.
 
 `requires` and `ensures` can read `OBJECT.FIELD` from a directly imported
 object. All conditions in a phase read the same `Gv` snapshot. `requires`

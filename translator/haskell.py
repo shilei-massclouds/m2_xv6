@@ -162,6 +162,8 @@ def haskell_string(value):
 
 def enum_value(source, number, token, enums, qualifier):
     name, variant = token["enum"], token["variant"]
+    if name == "TokenLength" and variant == "Zero" and not token["enum_code"]:
+        return qualifier + "zeroLength"
     members = enums.get(name, {})
     if variant not in members:
         raise ValueError(f"{source}:{number}: unknown enum value {token[0]}")
@@ -335,7 +337,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             return binding_types.get(value)
         if TOKEN_CONSTRUCTOR.fullmatch(value) or value == "emptyToken":
             return SpecType("StringToken")
-        if value == "zeroLength":
+        if value in {"zeroLength", "TokenLength.Zero"}:
             return SpecType("TokenLength")
         function = value.partition("(")[0].strip()
         if value.endswith(")") and function in TOKEN_FUNCTIONS:
@@ -566,13 +568,23 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 if has_postfix("("):
                     args = argument_code()
                     _, members = value_records[identifier]
+                    trailing = list(members.values())[len(args):]
+                    if len(args) > len(members) or any(field.default is None for field in trailing):
+                        fail(f"{identifier} expects {len(members)} fields (trailing defaults may be omitted)")
                     if not args and members:
-                        if any(field.default is None for field in members.values()):
-                            fail(f"{identifier}() needs defaults for all fields")
                         text = f"Gv.default{identifier}"
-                    elif len(args) != len(members):
-                        fail(f"{identifier} expects {len(members)} fields")
                     elif args:
+                        if trailing:
+                            owner = next(
+                                item for item in scope if identifier in item.structs
+                                or (item.instance == "dynamic" and module_name(item.source) == identifier)
+                            )
+                            default_enums = visible_enums(visible_specs(owner, objects))
+                            for field in trailing:
+                                default = constant_expression(
+                                    field.source, field.number, field.default, default_enums, "Gv."
+                                )
+                                args.append(f"({default})")
                         text = "(" + " ".join([text, *args]) + ")"
             elif identifier in TOKEN_CONSTANTS:
                 qualified_imports.add("Gv")
@@ -1187,6 +1199,7 @@ def translate_global(source, specs):
     objects = []
     globals_fields = []
     initial_objects = []
+    next_token_id = 1
     cv_initializers = []
     current_initializers = []
     current_fields = current_schema(specs)
@@ -1280,7 +1293,13 @@ def translate_global(source, specs):
                 raise ValueError(
                     f"{field.source}:{field.number}: missing default for {field_name}"
                 )
-            value = constant_expression(field.source, field.number, field.default, enums)
+            if TOKEN_CONSTRUCTOR.fullmatch(field.default):
+                if spec.instance != "singleton" or field.kind != SpecType("StringToken"):
+                    raise ValueError(f"{field.source}:{field.number}: StringToken() needs a singleton StringToken prop")
+                value = f"StringTokens.inputToken {next_token_id}"
+                next_token_id += 1
+            else:
+                value = constant_expression(field.source, field.number, field.default, enums)
             defaults.append(f"{selector} = {value}")
         objects.append(record(module, fields, "Eq, Show"))
         initializer = module + (" {" + ", ".join(defaults) + "}" if defaults else "")
@@ -1314,6 +1333,7 @@ def translate_global(source, specs):
         empty_current=initialize("Current", [(f"current_{name}", "Nothing") for name in current_fields]),
         global_record=record("Gv", globals_fields, "Show"),
         initial_objects=initialize("Gv", initial_objects),
+        next_token_id=next_token_id,
         proc_import="import Runtime.List (replaceAt)\n" if has_proc_state else "",
         proc_state="\n" + load_template("proc-state").template if has_proc_state else "",
     )

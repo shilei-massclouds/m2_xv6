@@ -37,7 +37,7 @@ TOKEN_FUNCTIONS = {
     "lengthAtMost": (2, "Bool"),
     "concatTokens": (1, "StringToken"),
     "writeToken": (3, "StringToken"),
-    "readToken": (2, "StringToken"),
+    "readToken": (3, "StringToken"),
 }
 LIST_FUNCTIONS = {
     "elemIndex": "Data.List.elemIndex",

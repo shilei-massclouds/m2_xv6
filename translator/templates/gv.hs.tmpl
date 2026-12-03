@@ -45,7 +45,7 @@ initialRuntimeState = RuntimeState
     , activeFlow = EntryFlow
     , flowStates = Map.singleton EntryFlow (initialFlow EntryFlow)
     , spinLocks = Map.empty
-    , nextTokenId = 1
+    , nextTokenId = $next_token_id
     }
 
 freshStringToken :: RuntimeState -> (StringToken, RuntimeState)

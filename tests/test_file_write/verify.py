@@ -30,7 +30,7 @@ def main():
                 f"{race}.run entering ..", f"{race}.run exited!", f"[ RESUME ] after {point}",
                 f"{base}.run exited!", "verify.check entering ..",
                 "received expected error: verify.check: branch 0 ensures failed",
-                "condition: file_table.table[ref] == Just(File(inode, addLength(msg1.len, msg2.len)))",
+                "condition: writtenOffset == expectedLen",
             )
             positions = [log.find(event) for event in events]
             if -1 not in positions and positions == sorted(positions) and all(log.count(e) == 1 for e in events):
