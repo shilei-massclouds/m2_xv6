@@ -1,0 +1,94 @@
+{-# LANGUAGE FlexibleInstances, UndecidableInstances #-}
+
+module Runtime.IntToken
+    ( IntToken, inputLength, zeroIntToken
+    , addToken, tokenAtMost, minToken, subtractToken
+    , (+), (<=)
+    ) where
+
+import qualified Data.Map.Strict as Map
+import Numeric.Natural (Natural)
+import Prelude hiding ((+), (<=))
+import qualified Prelude
+
+-- Input symbols denote independent positive integers. The ordering of Terms
+-- is structural and is only used as an internal representation.
+type Terms = Map.Map IntTerm Natural
+
+data IntTerm
+    = InputLength Integer
+    | Minimum Terms Terms
+    | Difference Terms Terms
+    deriving (Eq, Ord, Show)
+
+newtype IntToken = IntToken Terms
+    deriving (Eq, Show)
+
+zeroIntToken :: IntToken
+zeroIntToken = IntToken Map.empty
+
+termToken :: IntTerm -> IntToken
+termToken term = IntToken (Map.singleton term 1)
+
+inputLength :: Integer -> IntToken
+inputLength ident = termToken (InputLength ident)
+
+addToken :: IntToken -> IntToken -> IntToken
+addToken (IntToken left) (IntToken right) = IntToken (Map.unionWith (Prelude.+) left right)
+
+-- Prove ordering from shared terms and the bounds of the symbolic terms.
+tokenAtMost :: IntToken -> IntToken -> Bool
+tokenAtMost left@(IntToken lhs) right@(IntToken rhs)
+    | Map.isSubmapOfBy (Prelude.<=) lhs rhs = True
+    | Map.isSubmapOfBy (Prelude.<=) (differenceUpperBound lhs) rhs = True
+    | [(Minimum x y, 1)] <- Map.toList lhs = tokenAtMost (IntToken x) right || tokenAtMost (IntToken y) right
+    | [(Difference x _, 1)] <- Map.toList lhs = tokenAtMost (IntToken x) right
+    | [(Minimum x y, 1)] <- Map.toList rhs = tokenAtMost left (IntToken x) && tokenAtMost left (IntToken y)
+    | otherwise = False
+  where
+    -- Each difference is at most its minuend, including inside a sum.
+    differenceUpperBound = Map.foldrWithKey addBound Map.empty
+    addBound (Difference terms _) count =
+        Map.unionWith (Prelude.+) (Map.map (* count) (differenceUpperBound terms))
+    addBound term count = Map.insertWith (Prelude.+) term count
+
+minToken :: IntToken -> IntToken -> IntToken
+minToken left@(IntToken lhs) right@(IntToken rhs)
+    | tokenAtMost left right = left
+    | tokenAtMost right left = right
+    | otherwise = termToken (Minimum (min lhs rhs) (max lhs rhs))
+
+-- Subtraction saturates at zero. Cancel common terms before keeping a difference.
+subtractToken :: IntToken -> IntToken -> IntToken
+subtractToken left@(IntToken lhs) right@(IntToken rhs)
+    | tokenAtMost left right = zeroIntToken
+    | Map.null remainder = IntToken prefix
+    | otherwise = termToken (Difference prefix remainder)
+  where
+    prefix = Map.differenceWith positiveDifference lhs rhs
+    remainder = Map.differenceWith positiveDifference rhs lhs
+    positiveDifference x y
+        | x > y = Just (x - y)
+        | otherwise = Nothing
+
+infixl 6 +
+
+class SpecAdd a where
+    (+) :: a -> a -> a
+
+instance {-# OVERLAPPABLE #-} Num a => SpecAdd a where
+    (+) = (Prelude.+)
+
+instance SpecAdd IntToken where
+    (+) = addToken
+
+infix 4 <=
+
+class SpecAtMost a where
+    (<=) :: a -> a -> Bool
+
+instance {-# OVERLAPPABLE #-} Ord a => SpecAtMost a where
+    (<=) = (Prelude.<=)
+
+instance SpecAtMost IntToken where
+    (<=) = tokenAtMost

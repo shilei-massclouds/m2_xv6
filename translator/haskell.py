@@ -14,6 +14,7 @@ from .spec import (
     RESERVED_BINDINGS,
     TOKEN_CONSTANTS,
     TOKEN_FUNCTIONS,
+    TOKEN_OPERATORS,
     TOKEN_TYPES,
     TYPE_NAME,
     VALUE_NAMES,
@@ -34,6 +35,8 @@ BINDING = rf"({IDENTIFIER})\s*=(?!=)\s*(.+)"
 NAMED_ARGUMENT = re.compile(BINDING)
 RECORD_CONSTRUCTOR = re.compile(rf"({TYPE_NAME})\s*\(.*\)")
 TOKEN_CONSTRUCTOR = re.compile(r"StringToken\s*\(\s*\)")
+TOKEN_READ = re.compile(rf"({IDENTIFIER}(?:\.{IDENTIFIER})*)\.read\((.*)\)")
+TOKEN_WRITE = re.compile(rf"self\.({IDENTIFIER})\.write\((.*)\)")
 FIELD_ACCESS = re.compile(rf"({IDENTIFIER})\.({IDENTIFIER})")
 CURRENT_ACCESS = re.compile(rf"current\.{IDENTIFIER}(?:\.{IDENTIFIER})*")
 STORED_CALL = re.compile(rf"({IDENTIFIER})\[(.+)\]\.({IDENTIFIER})\((.*)\)")
@@ -80,7 +83,7 @@ def action_call(text, bindings):
     if stored:
         return stored.groups()
     call = OBJECT_CALL.fullmatch(text)
-    if call and (call[1] not in bindings or call[2] != "update"):
+    if call and (call[1] not in bindings or call[2] not in {"update", "read"}):
         return call[1], None, call[2], call[3]
     return None
 
@@ -162,8 +165,8 @@ def haskell_string(value):
 
 def enum_value(source, number, token, enums, qualifier):
     name, variant = token["enum"], token["variant"]
-    if name == "TokenLength" and variant == "Zero" and not token["enum_code"]:
-        return qualifier + "zeroLength"
+    if name == "IntToken" and variant == "Zero" and not token["enum_code"]:
+        return qualifier + "zeroIntToken"
     members = enums.get(name, {})
     if variant not in members:
         raise ValueError(f"{source}:{number}: unknown enum value {token[0]}")
@@ -184,6 +187,8 @@ def constant_expression(source, number, value, enums, qualifier=""):
             )
         if token["enum"]:
             pieces.append(enum_value(source, number, token, enums, qualifier))
+        elif token[0] in TOKEN_OPERATORS:
+            pieces.append(f" Runtime.IntToken.{token[0]} ")
         else:
             pieces.append(token[0])
     return "".join(pieces)
@@ -337,8 +342,13 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             return binding_types.get(value)
         if TOKEN_CONSTRUCTOR.fullmatch(value) or value == "emptyToken":
             return SpecType("StringToken")
-        if value in {"zeroLength", "TokenLength.Zero"}:
-            return SpecType("TokenLength")
+        if value == "IntToken.Zero":
+            return SpecType("IntToken")
+        if value.endswith(".len") and resolve_alias(binding_type(value[:-4])) == SpecType("StringToken"):
+            return SpecType("IntToken")
+        token_read = TOKEN_READ.fullmatch(value)
+        if token_read and resolve_alias(binding_type(token_read[1])) == SpecType("StringToken"):
+            return SpecType("StringToken")
         function = value.partition("(")[0].strip()
         if value.endswith(")") and function in TOKEN_FUNCTIONS:
             return SpecType(TOKEN_FUNCTIONS[function][1])
@@ -373,8 +383,6 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             target, field = access.groups()
             if target in bindings:
                 kind = resolve_alias(binding_types.get(target))
-                if kind == SpecType("StringToken") and field == "len":
-                    return SpecType("TokenLength")
                 _, members = value_records.get(kind.name if kind else None, (None, {}))
             else:
                 owner = object_spec(target)
@@ -425,6 +433,29 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 rendered.append(f"({code})")
             return rendered
 
+        def token_member(code, member):
+            qualified_imports.add("Runtime.StringToken")
+            if member == "len" and not has_postfix("("):
+                return f"(Runtime.StringToken.tokenLength {code})"
+            if member == "read" and has_postfix("("):
+                args = argument_code()
+                if len(args) != 2:
+                    fail("StringToken.read expects an offset and a count")
+                return f"(Runtime.StringToken.readToken {' '.join(args)} {code})"
+            if member == "write":
+                fail("StringToken.write must be an action on a self field")
+            fail(f"unsupported StringToken member {member}")
+
+        def token_postfix(code, kind):
+            nonlocal position
+            while kind == SpecType("StringToken") and position < len(tokens) and tokens[position]["member"]:
+                member = tokens[position][0][1:]
+                position += 1
+                code = token_member(code, member)
+                if member == "len":
+                    kind = SpecType("IntToken")
+            return code
+
         def record_update(target, kind, receiver):
             nonlocal reads_state
             if kind is None or kind.name not in struct_records:
@@ -460,6 +491,8 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             code = f"(Gv.readCurrent {current_location(line, field)} {snapshot or 'gv'})"
             kind = resolve_alias(current_fields[field].kind)
             while position < len(tokens) and tokens[position]["member"]:
+                if kind == SpecType("StringToken"):
+                    return token_postfix(code, kind)
                 member = tokens[position][0][1:]
                 position += 1
                 if member == "update" and has_postfix("("):
@@ -486,6 +519,10 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                 qualified_imports.add("Data.Bits")
                 pieces.append(" Data.Bits..&. ")
                 continue
+            if text in TOKEN_OPERATORS:
+                qualified_imports.add("Runtime.IntToken")
+                pieces.append(f" Runtime.IntToken.{text} ")
+                continue
             if field:
                 target = token["object"]
                 is_call = has_postfix("(")
@@ -493,17 +530,18 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                     text = current_expression(field)
                 elif target in bindings and is_call and field == "update":
                     text = record_update(target, resolve_alias(binding_types.get(target)), bindings[target])
+                elif target in bindings and resolve_alias(binding_types.get(target)) == SpecType("StringToken"):
+                    text = token_member(bindings[target], field)
+                    if field == "read":
+                        text = token_postfix(text, SpecType("StringToken"))
                 elif target in bindings and not is_call:
                     kind = resolve_alias(binding_types.get(target))
-                    if kind == SpecType("StringToken") and field == "len":
-                        qualified_imports.add("Runtime.StringToken")
-                        text = f"(Runtime.StringToken.tokenLength {bindings[target]})"
-                    else:
-                        candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
-                        owners = [prefix for prefix, members in candidates if field in members]
-                        if len(owners) != 1:
-                            fail(f"{text} needs a field of an unambiguous imported dynamic type")
-                        text = f"(Gv.{owners[0]}_{field} {bindings[target]})"
+                    candidates = [value_records[kind.name]] if kind and kind.name in value_records else value_records.values()
+                    owners = [(prefix, members[field]) for prefix, members in candidates if field in members]
+                    if len(owners) != 1:
+                        fail(f"{text} needs a field of an unambiguous imported dynamic type")
+                    prefix, member = owners[0]
+                    text = token_postfix(f"(Gv.{prefix}_{field} {bindings[target]})", resolve_alias(member.kind))
                 else:
                     if target == "self":
                         target, target_spec = object_name, spec
@@ -527,6 +565,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                         qualified_imports.add(target_module)
                         call = f"{target_module}.{target}_{field}'snapshot"
                         text = "(" + " ".join([call, *args, snapshot]) + ")"
+                        text = token_postfix(text, resolve_alias(query.result))
                     else:
                         if field not in target_spec.fields:
                             fail(f"unknown field {text}")
@@ -537,6 +576,7 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
                         else:
                             fail(f"{text} is only allowed in a snapshot expression")
                         text = f"(Gv.{target}_{field} {owner})"
+                        text = token_postfix(text, resolve_alias(target_spec.fields[field].kind))
                     reads_state |= target_spec.instance == "singleton" or active_proc or bool(stored)
                 qualified_imports.add("Gv")
                 if has_postfix("["):
@@ -722,16 +762,27 @@ def render_operation(spec, operation, state_imports, qualified_imports, objects,
             )
 
         assignment = ASSIGNMENT.fullmatch(line.text)
-        if assignment:
+        token_write = TOKEN_WRITE.fullmatch(line.text)
+        if assignment or token_write:
             if dynamic and not (active_proc or stored):
                 raise ValueError(f"{source}:{line.number}: dynamic methods can only read self")
-            field, index, value = assignment.groups()
+            field, index, value = assignment.groups() if assignment else (token_write[1], None, token_write[2])
             if field not in fields:
                 raise ValueError(f"{source}:{line.number}: unknown field {field}")
-            rendered, _ = expression(line, value, "self")
+            selector = f"Gv.{object_name}_{field}"
+            if token_write:
+                if resolve_alias(fields[field].kind) != SpecType("StringToken"):
+                    raise ValueError(f"{source}:{line.number}: self.{field}.write needs a StringToken field")
+                args = call_arguments(source, line.number, value)
+                if len(args) != 2:
+                    raise ValueError(f"{source}:{line.number}: StringToken.write expects an offset and input")
+                offset, text = (expression(line, arg, "self")[0] for arg in args)
+                qualified_imports.add("Runtime.StringToken")
+                rendered = f"Runtime.StringToken.writeToken ({offset}) ({text}) ({selector} self)"
+            else:
+                rendered, _ = expression(line, value, "self")
             state_imports.add("state")
             qualified_imports.add("Gv")
-            selector = f"Gv.{object_name}_{field}"
             field_value = "updated"
             if index is not None:
                 position, _ = expression(line, index.strip(), "self")
@@ -1168,10 +1219,15 @@ def translate(spec, objects=None, hooked_calls=None):
     if hops:
         exports.extend(("HopHandlers(..)", "followHops"))
         code.append(hops)
+    pragmas = []
+    if any(guarded for _, guarded, _ in rendered):
+        pragmas.append("MultiWayIf")
+    operator_import = "Runtime.IntToken" in qualified_imports
+    if operator_import:
+        pragmas.append("ExtendedDefaultRules")
     return load_template("object").substitute(
-        pragma="{-# LANGUAGE MultiWayIf #-}\n\n"
-        if any(guarded for _, guarded, _ in rendered)
-        else "",
+        pragma=f"{{-# LANGUAGE {', '.join(pragmas)} #-}}\n\n" if pragmas else "",
+        defaults="default (Integer, Double)\n\n" if operator_import else "",
         source=spec.source.name,
         module=module,
         type_exports=type_exports,

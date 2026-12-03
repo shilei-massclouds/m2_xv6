@@ -63,20 +63,24 @@ check_file_content() -> ():
         file_table[first].write(head)
         file_table[first].write(tail)
         file_table[second].write(head)
-        let totalLen = addLength(head.len, tail.len)
-        file_table[first].seek(TokenLength.Zero)
+        let totalLen = head.len + tail.len
+        file_table[first].seek(IntToken.Zero)
         let content = file_table[first].read(totalLen)
         let eof = file_table[first].read(head.len)
         let suffix = file_table[second].read(totalLen)
-        let pastEnd = inode_table[inode].read(addLength(totalLen, head.len), tail.len)
+        let pastEnd = inode_table[inode].read(totalLen + head.len, tail.len)
         let replacement = StringToken()
-        let end = addLength(totalLen, replacement.len)
-        let oldSuffix = readToken(replacement.len, end, content)
-        inode_table[inode].write(TokenLength.Zero, replacement)
-        let overwritten = inode_table[inode].read(TokenLength.Zero, end)
+        let end = totalLen + replacement.len
+        let oldSuffix = content.read(replacement.len, end)
+        inode_table[inode].write(IntToken.Zero, replacement)
+        let overwritten = inode_table[inode].read(IntToken.Zero, end)
         ()
     ensures:
         head /= tail
+        head.len <= totalLen
+        (head.len <= tail.len) == False
+        (tail.len <= head.len) == False
+        oldSuffix.len <= end
         content == concatTokens([head, tail])
         suffix == tail
         eof == emptyToken

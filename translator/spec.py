@@ -29,16 +29,10 @@ STRING = r'"(?:\\.|[^"\\])*"'
 QUOTED = STRING + r"|'(?:\\.|[^'\\])*'"
 ARGUMENT_SEPARATORS = re.compile(rf"{QUOTED}|([(),\[\]])")
 VALUE_NAMES = {"show", "length", "last", "replicate", "take", "drop", "True", "False", "Nothing", "Just"}
-TOKEN_TYPES = {"StringToken", "TokenLength"}
-TOKEN_CONSTANTS = {"emptyToken", "zeroLength"}
-TOKEN_FUNCTIONS = {
-    "tokenLength": (1, "TokenLength"),
-    "addLength": (2, "TokenLength"),
-    "lengthAtMost": (2, "Bool"),
-    "concatTokens": (1, "StringToken"),
-    "writeToken": (3, "StringToken"),
-    "readToken": (3, "StringToken"),
-}
+TOKEN_TYPES = {"StringToken", "IntToken"}
+TOKEN_CONSTANTS = {"emptyToken"}
+TOKEN_FUNCTIONS = {"concatTokens": (1, "StringToken")}
+TOKEN_OPERATORS = {"+", "<="}
 LIST_FUNCTIONS = {
     "elemIndex": "Data.List.elemIndex",
     "index_of": "Data.List.elemIndex",

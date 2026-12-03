@@ -6,29 +6,29 @@ stored_in: file_table.table
 
 props:
     inode_ref: InodeRef
-    offset: TokenLength = TokenLength.Zero
+    offset: IntToken = IntToken.Zero
 
 write(text: StringToken) -> ():
     requires:
         let offset = self.offset
     actions:
         inode_table[self.inode_ref].write(offset, text)
-        self.offset = addLength(offset, text.len)
+        self.offset = offset + text.len
         ()
     ensures:
 
-seek(offset: TokenLength) -> ():
+seek(offset: IntToken) -> ():
     requires:
     actions:
         self.offset = offset
         ()
     ensures:
 
-read(count: TokenLength) -> StringToken:
+read(count: IntToken) -> StringToken:
     requires:
         let offset = self.offset
     actions:
         let content = inode_table[self.inode_ref].read(offset, count)
-        self.offset = addLength(offset, content.len)
+        self.offset = offset + content.len
         content
     ensures:

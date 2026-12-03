@@ -628,6 +628,9 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
     )
     returns_unit = uses_flow or segments[-1].call.result.name == "()"
     uses_enums = any(segment.call.uses_enums for segment in segments)
+    uses_token_operators = any(
+        "Runtime.IntToken." in arg for segment in segments for arg in segment.call.arguments
+    )
     hook_imports = []
     if uses_flow:
         hook_imports.extend(("FlowStep(..)", run if insertion else "runFlow"))
@@ -645,6 +648,9 @@ def translate_main(source, name, program, insertion=None, delayed=None, joined=N
         run_entry = f"checkResult {result_name} [{expected}]"
     return load_template("main").substitute(
         source=source.name,
+        pragma="{-# LANGUAGE ExtendedDefaultRules #-}\n\n" if uses_token_operators else "",
+        token_import="import qualified Runtime.IntToken\n" if uses_token_operators else "",
+        defaults="default (Integer, Double)\n\n" if uses_token_operators else "",
         operation_imports=operation_imports,
         entry=entry,
         where=where,

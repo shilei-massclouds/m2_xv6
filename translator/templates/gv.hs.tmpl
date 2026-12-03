@@ -1,21 +1,26 @@
+{-# LANGUAGE ExtendedDefaultRules #-}
+
 -- Generated from $sources
 module Gv where
 
 import qualified Data.Map.Strict as Map
 import Runtime.Contention (ContentionDomain, ContentionVector$cv_imports, zeroCV)
+import qualified Runtime.IntToken
 import qualified Runtime.StringToken as StringTokens
 $proc_import
+
+default (Integer, Double)
 
 data FlowId = EntryFlow | ObjectFlow String | InstanceFlow String Int deriving (Eq, Ord, Show)
 
 type StringToken = StringTokens.StringToken
-type TokenLength = StringTokens.TokenLength
+type IntToken = Runtime.IntToken.IntToken
 
 emptyToken :: StringToken
 emptyToken = StringTokens.emptyToken
 
-zeroLength :: TokenLength
-zeroLength = StringTokens.zeroLength
+zeroIntToken :: IntToken
+zeroIntToken = Runtime.IntToken.zeroIntToken
 
 $objects
 

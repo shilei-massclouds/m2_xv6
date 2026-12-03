@@ -13,7 +13,7 @@ MAIN_DIR := $(BUILD_DIR)/main
 RESULTS_MANIFEST := $(MAIN_DIR)/results.json
 BIN_DIR := $(BUILD_DIR)/bin
 FRAMEWORK_DIR := $(BUILD_DIR)/framework
-FRAMEWORK_MODULES := $(addprefix $(FRAMEWORK_DIR)/,operation_hooks.hs Runtime/Contention.hs Runtime/List.hs Runtime/Result.hs Runtime/StringToken.hs Runtime/SyncPrimitives.hs)
+FRAMEWORK_MODULES := $(addprefix $(FRAMEWORK_DIR)/,operation_hooks.hs Runtime/Contention.hs Runtime/IntToken.hs Runtime/List.hs Runtime/Result.hs Runtime/StringToken.hs Runtime/SyncPrimitives.hs)
 
 ifneq ($(filter-out clean test,$(or $(MAKECMDGOALS),all)),)
 include $(BUILD_DIR)/specs.mk

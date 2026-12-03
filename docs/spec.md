@@ -290,17 +290,19 @@ as in `(omode & OpenFlag.O_CREATE.code) /= 0`. Use parentheses for grouping.
 `StringToken()` in singleton `props` allocates a token in the initial state.
 In `actions`, `let msg = StringToken()` allocates a fresh token each time it runs.
 Each input has its own identity and independent positive length symbol. Use
-`emptyToken` for empty content and `TokenLength.Zero` for a zero offset or count.
-`msg.len` or `tokenLength(msg)` yields a `TokenLength`.
-`addLength(a, b)` adds lengths, and `lengthAtMost(a, b)` checks whether the
-model can establish that `a` is at most `b` for all input lengths.
+`emptyToken` for empty content and `IntToken.Zero` for a zero offset or count.
+`msg.len` yields an `IntToken`, which represents a nonnegative symbolic integer.
+`a + b` adds two `IntToken` values. `a <= b` succeeds if the model can establish
+that `a` is at most `b` for all input lengths. Both comparisons may return `False`
+when neither ordering can be proved.
 
-`concatTokens([a, b])` joins tokens in order. `readToken(offset, count, content)`
-returns up to `count` starting at `offset`. `writeToken(offset, input, content)`
-replaces the range starting at `offset`, extending content as needed. For writes,
-callers check that the offset is within the content or at its end. Slicing retains
-the original IDs and adjusts the fragment starts and lengths symbolically.
-Equality compares the resulting fragment lists.
+`concatTokens([a, b])` joins tokens in order. `content.read(offset, count)`
+returns up to `count` starting at `offset`. In `actions`, `self.content.write(offset, input)`
+updates the `StringToken` field in one step. It replaces the range starting at
+`offset`, extending content as needed. For writes, callers check that the offset
+is within the content or at its end. Slicing retains the original IDs and adjusts
+the fragment starts and lengths symbolically. Equality compares the resulting
+fragment lists.
 
 `File.seek(offset)` sets the absolute offset. `File.read(count)` reads from that
 offset and advances it by the length actually read. At or past the end it returns

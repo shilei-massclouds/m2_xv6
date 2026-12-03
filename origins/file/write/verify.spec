@@ -27,8 +27,8 @@ check() -> ():
         let msg1 = self.msg1
         let msg2 = self.msg2
     actions:
-        let expectedLen = addLength(msg1.len, msg2.len)
-        file_table[ref].seek(TokenLength.Zero)
+        let expectedLen = msg1.len + msg2.len
+        file_table[ref].seek(IntToken.Zero)
         let content = file_table[ref].read(expectedLen)
         let eof = file_table[ref].read(msg1.len)
         ()

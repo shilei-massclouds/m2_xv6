@@ -7,16 +7,16 @@ props:
     links: Int = 1
     content: StringToken = emptyToken
 
-write(offset: TokenLength, text: StringToken) -> ():
+write(offset: IntToken, text: StringToken) -> ():
     requires:
-        lengthAtMost(offset, tokenLength(self.content))
+        offset <= self.content.len
     actions:
-        self.content = writeToken(offset, text, self.content)
+        self.content.write(offset, text)
         ()
     ensures:
 
-read(offset: TokenLength, count: TokenLength) -> StringToken:
+read(offset: IntToken, count: IntToken) -> StringToken:
     requires:
     actions:
-        readToken(offset, count, self.content)
+        self.content.read(offset, count)
     ensures:
